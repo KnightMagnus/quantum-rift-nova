@@ -1,0 +1,27 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Unit and regression tests
+        run: npx vitest run
+      - name: Build
+        run: npx vite build
+      - name: Browser smoke test
+        run: |
+          npx vite preview --port 4173 &
+          npx wait-on -t 30000 http://localhost:4173/
+          CHROME_PATH=$(which google-chrome || which google-chrome-stable) node scripts/smoke.mjs

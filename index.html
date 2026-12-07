@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Quantum Rift Nova</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+      canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; image-rendering: pixelated; image-rendering: crisp-edges; cursor: crosshair; }
+      #help { position: fixed; right: 12px; bottom: 12px; z-index: 5; }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="title"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

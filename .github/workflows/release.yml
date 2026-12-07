@@ -1,0 +1,32 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit && npx vitest run
+      - run: npx vite build
+      - name: Package
+        run: |
+          mkdir -p pkg/QuantumRiftNova
+          cp -r dist pkg/QuantumRiftNova/game
+          cp launcher/serve.ps1 "launcher/Play Quantum Rift Nova.bat" launcher/play.command pkg/QuantumRiftNova/
+          cp launcher/README.txt pkg/QuantumRiftNova/
+          cd pkg && zip -r ../QuantumRiftNova.zip QuantumRiftNova
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: QuantumRiftNova.zip
+          generate_release_notes: true

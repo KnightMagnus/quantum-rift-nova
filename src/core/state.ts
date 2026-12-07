@@ -1,0 +1,43 @@
+import type { ShipBlueprint } from '../ship/types';
+
+// Everything that gets saved. World edits are stored separately (save/edits.ts).
+
+export type Location =
+  | { mode: 'surface'; body: number; pos: [number, number, number]; shipPos: [number, number, number] | null; inShip: boolean }
+  | { mode: 'station'; station: number; pos: [number, number, number] }
+  | { mode: 'space'; pos: [number, number, number]; quat: [number, number, number, number] };
+
+export interface Discovery {
+  kind: 'system' | 'planet' | 'species' | 'anomaly';
+  name: string; // generated name
+  customName?: string;
+  at: number; // universe time
+  value: number;
+}
+
+export interface GameState {
+  version: 1;
+  galaxySeed: number;
+  systemId: number;
+  time: number; // universe seconds (orbits use this)
+  credits: number;
+  inventory: Record<number, number>; // block id -> count
+  cargoUsed?: number;
+  ship: ShipBlueprint;
+  shipFuel: number; // 0..stats.fuelCap
+  shipHull: number; // 0..1
+  warpCells: number;
+  suit: { energy: number; shield: number; jet: number; upgrades: number };
+  reputation: number[]; // per faction, -100..100
+  discoveries: Record<string, Discovery>;
+  visitedSystems: number[];
+  market: Record<string, Record<string, number>>; // stationKey -> commodity -> stock delta (player trading moves prices)
+  location: Location;
+  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number };
+}
+
+export const ITEM = {
+  WARP_CELL: 200,
+  FUEL_CELL: 201,
+  SHIELD_CELL: 202,
+} as const;

@@ -1,0 +1,770 @@
+import * as THREE from 'three';
+import type { GameCtx, Mode, ModeArgs } from '../core/game';
+import { VoxelWorld } from '../world/world';
+import { Player } from '../player/player';
+import { Sky, type SkyBody } from './sky';
+import { Weather, WEATHER_LABEL, type HazardReading } from '../weather/weather';
+import { worldUniforms } from '../world/voxelMaterial';
+import { TerrainGen } from '../world/terrain';
+import type { PlanetParams } from '../world/planet';
+import type { StationParams } from '../station/stationGen';
+import { worldKeys, bodyPosition, FACTIONS } from '../core/universe';
+import { B, BLOCKS } from '../core/blocks';
+import { audio } from '../core/audio';
+import { hash32, hashFloat } from '../core/rng';
+import { buildShipMesh, setExhaust, shipStats, makeFauna, stationParamsFor, stationLayoutFor, type FaunaLike } from '../integration';
+import type { ShipStats } from '../ship/types';
+
+// On-foot + low-altitude flight mode for planets and station interiors.
+
+const ASCENT_Y = 150;
+const ENTRY_Y = 138;
+const c3 = (c: [number, number, number]) => new THREE.Color(c[0] / 255, c[1] / 255, c[2] / 255);
+
+type Phase = 'loading' | 'play' | 'ascending';
+
+export class SurfaceMode implements Mode {
+  readonly name = 'surface' as const;
+  scene = new THREE.Scene();
+  camera: THREE.PerspectiveCamera = new THREE.PerspectiveCamera();
+
+  private world: VoxelWorld | null = null;
+  private player: Player | null = null;
+  private sky: Sky | null = null;
+  private weather: Weather | null = null;
+  private fauna: FaunaLike | null = null;
+  private terrain: TerrainGen | null = null;
+  private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
+  private sun = new THREE.DirectionalLight(0xffffff, 1);
+
+  private kind: 'body' | 'station' = 'body';
+  private index = 0; // body or station index
+  private planet: PlanetParams | null = null;
+  private stationP: StationParams | null = null;
+  private phase: Phase = 'loading';
+  private arrival = 'load';
+  private spawnX = 0;
+  private spawnZ = 0;
+  private loadTimer = 0;
+
+  // ship
+  private shipObj: THREE.Group | null = null;
+  private stats: ShipStats | null = null;
+  private shipPos = new THREE.Vector3();
+  private shipVel = new THREE.Vector3();
+  private shipYaw = 0;
+  private shipPitch = 0;
+  private shipRoll = 0;
+  private throttle = 0;
+  private inShip = false;
+  private landing = false;
+  private shipParked = true;
+
+  private hazard: HazardReading = { kind: 'none', level: 0, raw: 0 };
+  private hazardTimer = 0;
+  private sheltered = false;
+  private riftZone = false;
+  private glitchTimer = 0;
+  private gravFlipUntil = 0;
+  private dead = 0;
+  private lastLowShield = 0;
+  private hotbarDirty = true;
+
+  constructor(readonly ctx: GameCtx) {}
+
+  enter(args: ModeArgs) {
+    if (args.mode !== 'surface') return;
+    const ctx = this.ctx;
+    const sys = ctx.system();
+    this.scene = new THREE.Scene();
+    this.kind = args.kind;
+    this.index = args.kind === 'body' ? args.body : args.station;
+    this.arrival = args.arrival;
+    this.phase = 'loading';
+    this.loadTimer = 0;
+    this.dead = 0;
+    let key: string;
+    if (args.kind === 'body') {
+      const body = sys.bodies[args.body];
+      this.planet = body.params;
+      this.stationP = null;
+      key = worldKeys.body(ctx.state.galaxySeed, sys.id, args.body);
+      this.world = new VoxelWorld(body.params, key, ctx.edits, 7);
+      this.terrain = new TerrainGen(body.params);
+      worldUniforms.uCurve.value = body.params.special === 'ringworld' ? 0.0004 : 0.9 / (body.params.wrapChunks * 16);
+    } else {
+      const info = sys.stations[args.station];
+      this.stationP = stationParamsFor(info, sys);
+      this.planet = null;
+      this.terrain = null;
+      key = worldKeys.station(ctx.state.galaxySeed, sys.id, args.station);
+      this.world = new VoxelWorld(this.stationP, key, ctx.edits, 5);
+      worldUniforms.uCurve.value = 0;
+    }
+    const world = this.world;
+    this.scene.add(world.group);
+    this.player = new Player(world, ctx.input, ctx.state);
+    this.player.gravity = this.planet ? this.planet.gravity : (this.stationP?.gravity ?? 22);
+    this.player.onHotbarChange = () => (this.hotbarDirty = true);
+    this.camera = this.player.camera;
+    this.scene.add(this.player.highlight);
+    this.scene.add(this.hemi, this.sun, this.sun.target);
+
+    // sky + weather
+    const pal = this.planet ? this.planet.palette : this.stationP!.palette;
+    const others: SkyBody[] = [];
+    if (this.planet) {
+      const me = sys.bodies[args.kind === 'body' ? args.body : 0];
+      const myPos = bodyPosition(sys, me.index, ctx.state.time);
+      for (const b of sys.bodies) {
+        if (b.index === me.index) continue;
+        const p = bodyPosition(sys, b.index, ctx.state.time);
+        const d = new THREE.Vector3(p[0] - myPos[0], 0, p[2] - myPos[2]);
+        const dist = d.length() || 1;
+        const near = b.parent === me.index || me.parent === b.index;
+        const size = Math.min(120, Math.max(6, (b.radius / dist) * 1400 * (near ? 1.5 : 1)));
+        d.normalize();
+        d.y = 0.25 + hashFloat('skyy', b.seed) * 0.6;
+        others.push({ color: b.params.palette.tops[0], size, dir: d, ring: b.kind === 'ringworld' });
+      }
+    }
+    this.sky = new Sky(pal, this.planet ? this.planet.seed : this.stationP!.seed, others, sys.starColor === '#1a0a24' ? '#b070ff' : sys.starColor);
+    this.scene.add(this.sky.group);
+    if (this.planet) {
+      this.weather = new Weather(this.planet);
+      this.scene.add(this.weather.group);
+    } else this.weather = null;
+    worldUniforms.uSunTint.value.copy(c3(pal.sun));
+
+    // ship
+    this.stats = shipStats(ctx.state.ship);
+    this.shipObj = buildShipMesh(ctx.state.ship, { curved: args.kind === 'body' });
+    this.scene.add(this.shipObj);
+    this.inShip = false;
+    this.landing = false;
+    this.throttle = 0;
+    this.shipVel.set(0, 0, 0);
+    this.shipPitch = this.shipRoll = 0;
+
+    // spawn
+    const W = world.W;
+    const loc = ctx.state.location;
+    if (args.kind === 'body') {
+      if (args.arrival === 'entry') {
+        this.spawnX = (args.u ?? 0.5) * W;
+        this.spawnZ = (args.v ?? 0.5) * W;
+        if (this.planet?.special === 'ringworld') this.spawnZ = W * 0.5;
+        this.inShip = true;
+        this.shipParked = false;
+        this.shipPos.set(this.spawnX, ENTRY_Y, this.spawnZ);
+        this.shipYaw = hashFloat('entryyaw', ctx.state.time | 0) * Math.PI * 2;
+        this.shipPitch = -0.25;
+        this.throttle = 0.6;
+        ctx.fx.flash = Math.max(ctx.fx.flash, 1);
+        ctx.fx.tint = [1, 0.55, 0.2];
+        ctx.fx.tintAmt = 0.8;
+        ctx.fx.shake = 1;
+        audio.play('entry');
+      } else if (loc.mode === 'surface' && loc.body === args.body && loc.shipPos) {
+        this.spawnX = loc.pos[0];
+        this.spawnZ = loc.pos[2];
+        this.inShip = loc.inShip;
+        const sp = loc.shipPos ?? loc.pos;
+        this.shipPos.set(sp[0], sp[1], sp[2]);
+        this.shipParked = !loc.inShip;
+        this.player.pos.set(loc.pos[0], loc.pos[1], loc.pos[2]);
+      } else {
+        // pick a deterministic landing site on dry land
+        const s = this.findLandingSite(hash32('spawn', this.planet!.seed));
+        this.spawnX = s[0];
+        this.spawnZ = s[1];
+        this.shipPos.set(s[0] + 3, 0, s[1]);
+        this.shipParked = true;
+      }
+    } else {
+      const layout = stationLayoutFor(this.stationP!);
+      const useSaved = args.arrival === 'load' && loc.mode === 'station' && loc.station === args.station;
+      const sp = useSaved ? loc.pos : layout.spawn;
+      this.spawnX = sp[0];
+      this.spawnZ = sp[2];
+      this.player.pos.set(sp[0], sp[1], sp[2]);
+      this.shipPos.set(layout.pad[0], layout.pad[1], layout.pad[2]);
+      this.shipParked = true;
+      this.shipYaw = layout.padFacing ?? 0;
+      if (args.arrival === 'dock') audio.play('dock');
+    }
+    this.player.pos.x = this.player.pos.x || this.spawnX;
+    this.player.pos.z = this.player.pos.z || this.spawnZ;
+    this.player.frozen = true;
+
+    // fauna
+    this.fauna = null;
+    if (this.planet && args.kind === 'body') {
+      const body = sys.bodies[args.body];
+      this.fauna = makeFauna({ world, planet: this.planet, planetName: body.name, scene: this.scene, seed: body.seed });
+      if (this.fauna?.group && !this.fauna.group.parent) this.scene.add(this.fauna.group);
+      this.discover('planet', `planet:${sys.id}:${args.body}`, body.name, 50 + body.params.wrapChunks * 2);
+      if (body.glitch || body.kind === 'ringworld') this.discover('anomaly', `anomaly:${sys.id}:${args.body}`, body.name + (body.glitch ? ' (Glitch World)' : ' (Ringworld Fragment)'), 400);
+    }
+
+    ctx.hud.showCross(true);
+    ctx.hud.showHotbar(true);
+    this.hotbarDirty = true;
+    audio.setAmbient(this.kind === 'station' ? 'station' : null);
+    ctx.input.lock();
+  }
+
+  private findLandingSite(seed: number): [number, number] {
+    const t = this.terrain!;
+    const W = t.W;
+    for (let i = 0; i < 200; i++) {
+      const x = hashFloat('ls', seed, i) * W,
+        z = hashFloat('lz', seed, i) * W;
+      const c = t.column(x, z);
+      if (this.planet!.special === 'ringworld') return [x, W * 0.5];
+      if (c.height > this.planet!.seaLevel + 1 && c.rift < 0.3) return [x, z];
+    }
+    return [W * 0.5, W * 0.5];
+  }
+
+  exit() {
+    this.saveLocation();
+    this.fauna?.dispose();
+    this.fauna = null;
+    this.shipObj?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+    this.shipObj = null;
+    this.world?.dispose();
+    this.world = null;
+    this.sky?.dispose();
+    this.weather?.dispose();
+    this.ctx.hud.clear();
+    this.ctx.hud.showHotbar(false);
+    this.ctx.hud.hotbarEl.innerHTML = '';
+    this.ctx.fx.glitch = 0;
+    worldUniforms.uDaylight.value = 1;
+  }
+
+  onEscape(): boolean {
+    return false;
+  }
+
+  /** Shortest wrapped delta (planets wrap; stations don't). */
+  private wd(d: number): number {
+    if (!this.world || !this.world.wraps) return d;
+    const W = this.world.W;
+    return d - Math.round(d / W) * W;
+  }
+
+  update(dt: number) {
+    const ctx = this.ctx;
+    const world = this.world!,
+      player = this.player!;
+    const state = ctx.state;
+
+    // --- day/night + fog ---
+    let daylight = 1;
+    let dayPhase = 0.3;
+    if (this.planet) {
+      dayPhase = (state.time / this.planet.dayLength + hashFloat('dayoff', this.planet.seed)) % 1;
+    } else dayPhase = 0.75; // stations: starry outside
+    const focus = this.inShip ? this.shipPos : player.pos;
+    world.update(focus.x, focus.z);
+
+    this.sky!.update(this.camera, dayPhase, this.weather ? this.weather.intensity * (['storm', 'acid', 'blizzard', 'dust', 'ash'].includes(this.weather.kind) ? 0.8 : this.weather.kind === 'cloudy' ? 0.5 : 0.2) : 0);
+    daylight = this.planet ? this.sky!.daylight : 1;
+    let fogMul = 1;
+    if (this.weather) fogMul = this.weather.update(dt, state.time, daylight, this.camera.position, this.sheltered || this.inShip);
+    const flash = this.weather?.flash ?? 0;
+    worldUniforms.uDaylight.value = Math.min(1, daylight + flash * 0.6);
+    const far = world.viewRadius * 16 - 6;
+    worldUniforms.uFogFar.value = far * fogMul;
+    worldUniforms.uFogNear.value = far * fogMul * 0.45;
+    const pal = this.planet ? this.planet.palette : this.stationP!.palette;
+    const fogC = c3(pal.fog);
+    if (this.weather && this.weather.intensity > 0) fogC.lerp(new THREE.Color(0.45, 0.45, 0.5), this.weather.intensity * 0.4);
+    if (!this.planet) fogC.setRGB(0.05, 0.05, 0.09);
+    worldUniforms.uFogColor.value.copy(fogC);
+    worldUniforms.uTime.value = state.time;
+    this.hemi.intensity = 0.35 + daylight * 0.9;
+    this.sun.intensity = daylight * 1.3;
+    this.sun.position.copy(this.sky!.sunDir).multiplyScalar(100).add(this.camera.position);
+    this.sun.target.position.copy(this.camera.position);
+
+    // --- loading ---
+    if (this.phase === 'loading') {
+      this.loadTimer += dt;
+      const x = this.inShip ? this.shipPos.x : this.spawnX,
+        z = this.inShip ? this.shipPos.z : this.spawnZ;
+      ctx.hud.center(this.arrival === 'entry' ? 'ENTERING ATMOSPHERE' : this.kind === 'station' ? 'DOCKING...' : 'LANDING...');
+      const ready = world.isMeshedAt(x, z) && world.isLoadedAt(this.shipPos.x, this.shipPos.z);
+      if (this.inShip) {
+        // entry: keep the ship gliding while terrain streams in
+        this.updateShipCamera(dt);
+        this.flyShip(dt, false);
+      }
+      if (ready || this.loadTimer > 20) {
+        if (!this.inShip) {
+          const keep = player.pos.y > 1 && (this.kind === 'station' || this.arrival === 'load') && !world.solidAt(player.pos.x, player.pos.y + 0.5, player.pos.z);
+          if (!keep) player.dropTo(x, z, this.kind === 'station' ? player.pos.y + 2 : 120);
+        }
+        if (this.shipParked) this.settleShip();
+        player.frozen = false;
+        this.phase = 'play';
+        ctx.hud.center('');
+        if (this.kind === 'body' && this.arrival === 'entry') {
+          const body = ctx.system().bodies[this.index];
+          ctx.hud.toast(`${body.name.toUpperCase()}  ·  ${body.params.archetype.toUpperCase()}`, 'good', 4000);
+        }
+      }
+      this.placeShipMesh();
+      player.update(dt, !this.inShip);
+      if (this.inShip) this.updateShipCamera(dt);
+      this.fx(dt);
+      return;
+    }
+
+    if (this.phase === 'ascending') {
+      this.flyShip(dt, true);
+      this.shipVel.y = Math.max(this.shipVel.y, 40);
+      this.updateShipCamera(dt);
+      this.placeShipMesh();
+      ctx.fx.flash = Math.min(1, ctx.fx.flash + dt * 0.9);
+      ctx.fx.shake = 0.6;
+      if (ctx.fx.flash >= 1) {
+        audio.play('undock');
+        ctx.switchMode({ mode: 'space', from: 'body', body: this.index });
+      }
+      return;
+    }
+
+    // --- play ---
+    if (this.dead > 0) {
+      this.dead -= dt;
+      ctx.hud.center('SUIT FAILURE', true);
+      if (this.dead <= 0) this.respawn();
+      this.fx(dt);
+      return;
+    }
+
+    player.frozen = this.inShip;
+    if (this.inShip) {
+      player.pos.copy(this.shipPos);
+      this.flyShip(dt, true); // may land and move the player out
+      player.update(dt, false);
+      if (this.inShip) this.updateShipCamera(dt);
+    } else {
+      this.environment(dt);
+      player.update(dt, !ctx.hud.panelOpen);
+    }
+    this.placeShipMesh();
+    this.interactions();
+    this.fauna?.update(dt, this.inShip ? this.shipPos : player.pos, daylight);
+    const bite = this.inShip ? 0 : (this.fauna?.attackDamage?.() ?? 0);
+    if (bite > 0) {
+      const suit = state.suit;
+      if (suit.shield > 0) suit.shield = Math.max(0, suit.shield - bite);
+      else suit.energy = Math.max(0, suit.energy - bite);
+      ctx.fx.shake = Math.max(ctx.fx.shake, 0.4);
+      ctx.fx.tint = [1, 0.2, 0.2];
+      ctx.fx.tintAmt = 0.5;
+      audio.play('hit');
+      if (suit.energy <= 0) this.die('MAULED');
+    }
+    if (!this.inShip && ctx.input.pressed('KeyF')) this.scan();
+    if (this.hotbarDirty) {
+      this.hotbarDirty = false;
+      player.drawHotbar(ctx.hud.hotbarEl);
+    }
+    this.hud();
+    this.fx(dt);
+    this.saveLocation();
+  }
+
+  // ---------- environment: hazards, gravity anomalies, glitches ----------
+  private environment(dt: number) {
+    const ctx = this.ctx,
+      player = this.player!,
+      world = this.world!,
+      suit = ctx.state.suit;
+    this.hazardTimer -= dt;
+    if (this.hazardTimer <= 0) {
+      this.hazardTimer = 0.25;
+      const up = new THREE.Vector3(0, 1, 0);
+      this.sheltered = !!world.raycast(player.eye, up, 40);
+      if (this.terrain) {
+        const c = this.terrain.column(player.pos.x, player.pos.z);
+        this.riftZone = c.rift > 0.5;
+      }
+      this.hazard = this.weather ? this.weather.hazard(this.sky!.daylight, this.sheltered, false, this.riftZone) : { kind: 'none', level: 0, raw: 0 };
+    }
+    // gravity
+    let gs = this.riftZone ? 0.45 : 1;
+    if (this.planet?.special === 'glitch') {
+      const t = ctx.state.time;
+      const zone = hash32('gflip', this.planet.seed, Math.floor(player.pos.x / 24), Math.floor(player.pos.z / 24), Math.floor(t / 9));
+      if (zone % 7 === 0 && t > this.gravFlipUntil + 6) this.gravFlipUntil = t + 2;
+      if (t < this.gravFlipUntil) {
+        if (gs > 0) ctx.hud.center("GRAVITY ERROR", true);
+        gs = -0.3;
+      } else if (player.gravityScale < 0) ctx.hud.center("");
+      this.glitchTimer -= dt;
+      if (this.glitchTimer <= 0) {
+        this.glitchTimer = 2 + Math.random() * 6;
+        ctx.fx.glitch = 0.8;
+        this.glitchBlock();
+      }
+    }
+    player.gravityScale = gs;
+
+    // suit
+    const lvl = this.hazard.level;
+    const drowning = player.headInLiquid;
+    if (lvl > 0.05 || drowning) {
+      const dmg = lvl * 0.025 + (drowning ? 0.05 : 0);
+      if (suit.shield > 0 && !drowning) suit.shield = Math.max(0, suit.shield - dmg * dt);
+      else suit.energy = Math.max(0, suit.energy - dmg * 0.8 * dt);
+      if (suit.shield < 0.25 && ctx.state.time - this.lastLowShield > 12) {
+        this.lastLowShield = ctx.state.time;
+        audio.play('lowshield');
+        ctx.hud.toast(`SUIT SHIELD LOW · ${this.hazard.kind.toUpperCase()}  [R] recharge with Lumite`, 'warn');
+      }
+    } else {
+      suit.shield = Math.min(1, suit.shield + dt * 0.02);
+      if (this.sheltered) suit.energy = Math.min(1, suit.energy + dt * 0.01);
+    }
+    if (ctx.input.pressed('KeyR')) {
+      const inv = ctx.state.inventory;
+      if ((inv[B.LUMITE] ?? 0) > 0) {
+        inv[B.LUMITE]--;
+        if (!inv[B.LUMITE]) delete inv[B.LUMITE];
+        suit.shield = Math.min(1, suit.shield + 0.5);
+        suit.energy = Math.min(1, suit.energy + 0.35);
+        audio.play('levelup');
+        ctx.hud.toast('SUIT RECHARGED', 'good');
+      } else {
+        audio.play('error');
+        ctx.hud.toast('NEED LUMITE ORE TO RECHARGE', 'warn');
+      }
+    }
+    if (suit.energy <= 0) this.die('SUIT FAILURE');
+    if (player.pos.y < -20) this.die('LOST TO THE VOID');
+  }
+
+  /** Glitch worlds: a nearby block hops somewhere else. */
+  private glitchBlock() {
+    const world = this.world!,
+      p = this.player!.pos;
+    for (let i = 0; i < 6; i++) {
+      const x = Math.floor(p.x + (Math.random() - 0.5) * 20),
+        z = Math.floor(p.z + (Math.random() - 0.5) * 20);
+      const y = world.surfaceY(x, z);
+      if (y <= 1) continue;
+      const b = world.getBlock(x, y, z);
+      if (b <= 0 || BLOCKS[b].liquid || BLOCKS[b].hardness === Infinity) continue;
+      const ny = y + 3 + Math.floor(Math.random() * 4);
+      if (world.getBlock(x, ny, z) !== 0 || this.player!.occupies(x, ny, z)) continue;
+      world.setBlock(x, y, z, B.AIR);
+      world.setBlock(x, ny, z, b);
+      return;
+    }
+  }
+
+  private die(reason: string) {
+    if (this.dead > 0) return;
+    this.dead = 2.5;
+    this.ctx.hud.center(reason, true);
+    audio.play('explode');
+    const inv = this.ctx.state.inventory;
+    let lost = 0;
+    for (const k of Object.keys(inv)) {
+      const id = Number(k);
+      const n = Math.floor(inv[id] * 0.3);
+      inv[id] -= n;
+      lost += n;
+      if (inv[id] <= 0) delete inv[id];
+    }
+    this.ctx.hud.toast(`Lost ${lost} items`, 'warn', 4000);
+  }
+
+  private respawn() {
+    const s = this.ctx.state.suit;
+    s.energy = 0.6;
+    s.shield = 0.5;
+    this.ctx.hud.center('');
+    const p = this.player!;
+    p.vel.set(0, 0, 0);
+    if (!p.dropTo(this.shipPos.x + 2.5, this.shipPos.z)) p.pos.set(this.shipPos.x + 2.5, this.shipPos.y + 2, this.shipPos.z);
+  }
+
+  // ---------- ship ----------
+  private settleShip() {
+    const w = this.world!;
+    if (this.kind === 'station') return;
+    const y = w.surfaceY(this.shipPos.x, this.shipPos.z);
+    if (y > 0) this.shipPos.y = y + 1;
+    else if (this.shipPos.y <= 0) this.shipPos.y = 60;
+  }
+
+  private placeShipMesh() {
+    const o = this.shipObj;
+    if (!o) return;
+    const p = this.player!.pos;
+    const ref = this.inShip ? this.shipPos : p;
+    o.position.set(ref.x + this.wd(this.shipPos.x - ref.x), this.shipPos.y, ref.z + this.wd(this.shipPos.z - ref.z));
+    o.rotation.set(-this.shipPitch, this.shipYaw, this.shipRoll, 'YXZ');
+    const boost = this.inShip && (this.ctx.input.down('ShiftLeft') || this.ctx.input.down('ShiftRight')) ? 1 : 0;
+    setExhaust(o, this.inShip ? Math.max(0.15, Math.abs(this.throttle)) : 0, boost);
+  }
+
+  private flyShip(dt: number, control: boolean) {
+    const inp = this.ctx.input,
+      st = this.stats!,
+      world = this.world!;
+    if (this.landing) {
+      const g = world.surfaceY(this.shipPos.x, this.shipPos.z);
+      this.shipPitch *= 1 - Math.min(1, dt * 3);
+      this.shipRoll *= 1 - Math.min(1, dt * 3);
+      this.shipVel.multiplyScalar(1 - Math.min(1, dt * 3));
+      this.shipPos.y -= 8 * dt;
+      if (g > 0 && this.shipPos.y <= g + 1) {
+        this.shipPos.y = g + 1;
+        this.landing = false;
+        this.inShip = false;
+        this.shipParked = true;
+        const p = this.player!;
+        const side = new THREE.Vector3(Math.cos(this.shipYaw), 0, -Math.sin(this.shipYaw)).multiplyScalar(3.5);
+        if (!p.dropTo(this.shipPos.x + side.x, this.shipPos.z + side.z, this.shipPos.y + 4)) p.pos.set(this.shipPos.x + side.x, this.shipPos.y + 1, this.shipPos.z + side.z);
+        p.yaw = this.shipYaw + Math.PI;
+        p.pitch = 0;
+        audio.play('dock');
+        this.ctx.save();
+      }
+      return;
+    }
+    if (control && inp.locked) {
+      this.shipYaw -= inp.mouseDX * 0.0022 * (st.atmoTurnRate || st.turnRate);
+      this.shipPitch = Math.max(-1.2, Math.min(1.2, this.shipPitch - inp.mouseDY * 0.0022 * (st.atmoTurnRate || st.turnRate)));
+    }
+    if (control) {
+      if (inp.down('KeyW')) this.throttle = Math.min(1, this.throttle + dt * 0.8);
+      if (inp.down('KeyS')) this.throttle = Math.max(-0.3, this.throttle - dt * 0.8);
+    }
+    const boosting = control && (inp.down('ShiftLeft') || inp.down('ShiftRight')) && this.ctx.state.shipFuel > 0;
+    const maxV = boosting ? Math.min(110, st.boostSpeed) : Math.min(55, st.topSpeed);
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-this.shipPitch, this.shipYaw, 0, 'YXZ'));
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    const target = fwd.multiplyScalar(this.throttle * maxV);
+    if (control) {
+      if (inp.down('Space')) target.y += st.topSpeed * 0.5;
+      if (inp.down('ControlLeft') || inp.down('KeyC')) target.y -= st.topSpeed * 0.5;
+      if (inp.down('KeyA')) target.add(new THREE.Vector3(Math.cos(this.shipYaw), 0, -Math.sin(this.shipYaw)).multiplyScalar(st.topSpeed * 0.4));
+      if (inp.down('KeyD')) target.add(new THREE.Vector3(-Math.cos(this.shipYaw), 0, Math.sin(this.shipYaw)).multiplyScalar(st.topSpeed * 0.4));
+    }
+    const k = Math.min(1, (st.accel / Math.max(10, maxV)) * dt * 2.5);
+    this.shipVel.lerp(target, k);
+    if (boosting) this.ctx.state.shipFuel = Math.max(0, this.ctx.state.shipFuel - dt * 0.8);
+    const turn = control && inp.locked ? -inp.mouseDX * 0.02 : 0;
+    this.shipRoll += (Math.max(-0.6, Math.min(0.6, turn)) - this.shipRoll) * Math.min(1, dt * 4);
+    this.shipPos.addScaledVector(this.shipVel, dt);
+
+    // terrain collision: keep the hull above ground
+    const g = world.surfaceY(this.shipPos.x, this.shipPos.z);
+    if (g > 0 && this.shipPos.y < g + 1.2) {
+      this.shipPos.y = g + 1.2;
+      if (this.shipVel.y < 0) this.shipVel.y = 0;
+      this.shipVel.multiplyScalar(0.9);
+    }
+    if (world.solidAt(this.shipPos.x, this.shipPos.y + 0.5, this.shipPos.z)) {
+      this.shipPos.y += 2;
+      this.shipVel.multiplyScalar(0.5);
+    }
+    if (this.shipPos.y > ASCENT_Y && this.phase === 'play' && this.kind === 'body') {
+      this.phase = 'ascending';
+      this.ctx.hud.center('BREAKING ATMOSPHERE');
+    }
+  }
+
+  private camPos = new THREE.Vector3();
+  private updateShipCamera(dt: number) {
+    const cam = this.camera;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-this.shipPitch * 0.6, this.shipYaw, 0, 'YXZ'));
+    const back = new THREE.Vector3(0, 3.5, -13).applyQuaternion(q);
+    const o = this.shipObj!.position;
+    const want = new THREE.Vector3().copy(o).add(back);
+    const g = this.world!.surfaceY(want.x, want.z);
+    if (g > 0 && want.y < g + 2) want.y = g + 2;
+    if (this.camPos.lengthSq() === 0 || this.camPos.distanceTo(want) > 40) this.camPos.copy(want);
+    this.camPos.lerp(want, Math.min(1, dt * 6));
+    cam.position.copy(this.camPos);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(new THREE.Vector3(0, 1.5, 6).applyQuaternion(q).add(o));
+    cam.aspect = innerWidth / innerHeight;
+    cam.updateProjectionMatrix();
+  }
+
+  // ---------- interactions ----------
+  private interactions() {
+    const ctx = this.ctx,
+      inp = ctx.input,
+      p = this.player!;
+    let prompt: string | null = null;
+    const E = inp.pressed('KeyE');
+    if (this.inShip) {
+      const g = this.world!.surfaceY(this.shipPos.x, this.shipPos.z);
+      const alt = g > 0 ? this.shipPos.y - g : 99;
+      if (this.landing) prompt = 'LANDING...';
+      else if (alt < 14) {
+        prompt = '[E] Land and disembark';
+        if (E) {
+          this.landing = true;
+          this.throttle = 0;
+        }
+      } else prompt = `ALT ${Math.round(this.shipPos.y)}  ·  climb above ${ASCENT_Y} to reach orbit`;
+    } else {
+      const dx = this.wd(this.shipPos.x - p.pos.x),
+        dz = this.wd(this.shipPos.z - p.pos.z),
+        dy = this.shipPos.y - p.pos.y;
+      const near = Math.hypot(dx, dz) < 4.5 && Math.abs(dy) < 4;
+      const look = p.lookHit;
+      if (near) {
+        if (this.kind === 'station') {
+          prompt = '[E] Board ship and undock';
+          if (E) {
+            audio.play('undock');
+            ctx.switchMode({ mode: 'space', from: 'station', station: this.index });
+            return;
+          }
+        } else {
+          prompt = '[E] Board ship';
+          if (E) {
+            this.inShip = true;
+            this.shipParked = false;
+            this.throttle = 0;
+            this.shipVel.set(0, 6, 0);
+            this.camPos.set(0, 0, 0);
+            audio.play('undock');
+          }
+        }
+      } else if (look && look.dist < 4 && look.block === B.TERMINAL) {
+        prompt = '[E] Trade terminal';
+        if (E) {
+          audio.play('open');
+          ctx.input.unlock();
+          ctx.openTrade(this.index);
+        }
+      } else if (look && look.dist < 4 && look.block === B.SHIPYARD) {
+        prompt = '[E] Shipyard';
+        if (E) {
+          audio.play('open');
+          ctx.switchMode({ mode: 'shipyard', station: this.index });
+          return;
+        }
+      }
+    }
+    ctx.hud.prompt(prompt);
+  }
+
+  private discover(kind: 'planet' | 'species' | 'anomaly', id: string, name: string, value: number) {
+    const st = this.ctx.state;
+    if (st.discoveries[id]) return false;
+    st.discoveries[id] = { kind, name, at: st.time, value };
+    st.credits += value;
+    audio.play('complete');
+    this.ctx.hud.toast(`DISCOVERED ${kind.toUpperCase()}: ${name}  +${value} cr`, 'good', 3500);
+    return true;
+  }
+
+  private scan() {
+    const p = this.player!;
+    const st = this.ctx.state;
+    audio.play('scan');
+    st.stats.scans++;
+    const res = this.fauna?.scan?.(p.eye, p.forward(), 40);
+    if (res) {
+      if (res.kind === 'mineral') this.ctx.hud.toast(`SCAN: ${res.name.toUpperCase()} · ${res.description}`);
+      else if (!this.discover('species', res.key, res.name, res.value)) this.ctx.hud.toast(`${res.name} (already logged)`);
+      else if (res.description) this.ctx.hud.toast(res.description, 'info', 5000);
+      return;
+    }
+    const hit = this.world!.raycast(p.eye, p.forward(), 30, true);
+    if (!hit) {
+      this.ctx.hud.toast('SCAN: nothing in range');
+      return;
+    }
+    const def = BLOCKS[hit.block];
+    const isFlora = [B.TRUNK0, B.TRUNK1, B.CANOPY0, B.CANOPY1, B.SHROOM].includes(hit.block as never);
+    if (isFlora && this.planet) {
+      const sys = this.ctx.system();
+      const body = sys.bodies[this.index];
+      const id = `flora:${body.seed}:${hit.block}`;
+      const fname = `${body.name.split(' ')[0]} ${def.name}${hit.block === B.CANOPY1 || hit.block === B.TRUNK1 ? ' B' : ''}`;
+      if (!this.discover('species', id, fname, 25)) this.ctx.hud.toast(`${fname} (already logged)`);
+      return;
+    }
+    this.ctx.hud.toast(`SCAN: ${def.name.toUpperCase()} · value ${def.value} cr${def.emissive ? ' · energetic' : ''}`);
+  }
+
+  // ---------- HUD ----------
+  private hud() {
+    const ctx = this.ctx,
+      st = ctx.state,
+      p = this.player!;
+    const sys = ctx.system();
+    const loc = this.kind === 'body' ? sys.bodies[this.index] : null;
+    const W = this.world!.W;
+    const x = Math.floor(this.world!.wrapB(p.pos.x)),
+      z = Math.floor(this.world!.wrapB(p.pos.z));
+    let biome = '';
+    if (this.terrain && this.planet) {
+      const c = this.terrain.column(x, z);
+      biome = c.rift > 0.5 ? 'RIFT SCAR' : this.planet.biomes[c.biome].name.toUpperCase();
+    }
+    const lines = [
+      `${sys.name.toUpperCase()}  [${FACTIONS[sys.faction].name}]`,
+      loc ? `${loc.name}  ·  ${loc.kind === 'moon' ? 'MOON' : loc.kind === 'ringworld' ? 'RINGWORLD' : 'PLANET'}  ·  ${loc.params.archetype}` : sys.stations[this.index]?.name ?? 'STATION',
+      biome ? `BIOME ${biome}` : '',
+      `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
+      this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
+    ].filter(Boolean);
+    ctx.hud.setLeft(lines.join('\n'));
+    const w = this.weather;
+    const right = [
+      `${st.credits.toLocaleString()} CR`,
+      w ? `WEATHER ${WEATHER_LABEL[w.kind]}${w.auroraActive ? ' + AURORA' : ''}` : 'PRESSURISED',
+      this.inShip ? 'HAZARD SHIELDED (SHIP)' : this.hazard.kind !== 'none' ? `HAZARD ${this.hazard.kind.toUpperCase()} ${Math.round(this.hazard.level * 100)}%${this.sheltered ? ' (SHELTER)' : ''}` : 'HAZARD NONE',
+      this.inShip ? `SPEED ${Math.round(this.shipVel.length())}  FUEL ${Math.round(st.shipFuel)}` : `[F] SCAN  [H] HELP`,
+    ];
+    ctx.hud.setRight(right.join('\n'));
+    const s = st.suit;
+    ctx.hud.setBars([
+      ['SHIELD', s.shield, 'cyan'],
+      ['LIFE SUPPORT', s.energy, s.energy < 0.3 ? 'red' : 'amber'],
+      ['JETPACK', s.jet, 'amber'],
+    ]);
+    ctx.hud.showCross(!this.inShip);
+  }
+
+  private fx(dt: number) {
+    const fx = this.ctx.fx;
+    fx.flash = Math.max(this.weather?.flash ? this.weather.flash * 0.35 : 0, fx.flash - dt * (this.phase === 'ascending' ? 0 : 0.6));
+    fx.tintAmt = Math.max(0, fx.tintAmt - dt * 0.35);
+    fx.shake = Math.max(0, fx.shake - dt * 0.5);
+    fx.glitch = Math.max(this.planet?.special === 'glitch' ? 0.08 : 0, fx.glitch - dt * 1.5);
+  }
+
+  private saveLocation() {
+    const st = this.ctx.state;
+    const p = this.player;
+    if (!p || this.phase === 'loading') return;
+    const w = this.world!;
+    if (this.kind === 'body') {
+      st.location = {
+        mode: 'surface',
+        body: this.index,
+        pos: [w.wrapB(p.pos.x), p.pos.y, w.wrapB(p.pos.z)],
+        shipPos: [w.wrapB(this.shipPos.x), this.shipPos.y, w.wrapB(this.shipPos.z)],
+        inShip: this.inShip,
+      };
+    } else st.location = { mode: 'station', station: this.index, pos: [p.pos.x, p.pos.y, p.pos.z] };
+  }
+}

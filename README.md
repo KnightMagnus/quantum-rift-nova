@@ -1,0 +1,91 @@
+# Quantum Rift Nova
+
+A voxel space-exploration prototype that runs in the browser. You land on procedurally generated planets, mine and build with blocks, scan the wildlife, assemble your own ship block by block, and fly it from the ground to orbit and on to other star systems.
+
+Everything comes from one galaxy seed: 520 star systems, each with 2 to 8 landable planets and moons and at least one station. Only your edits to the world are saved; the rest regenerates on load.
+
+## Play
+
+**Windows:** download `QuantumRiftNova.zip` from the latest [release](../../releases), unzip it, and double-click `Play Quantum Rift Nova.bat`. A console window starts a small local web server (PowerShell, nothing to install) and opens the game in your browser. Keep that window open while you play.
+
+**macOS / Linux:** run `play.command` from the same zip (needs `python3`).
+
+The game is a static site, so the launcher only serves files. Saves live in the browser's IndexedDB for `http://localhost:8737`, which means they stay tied to that browser.
+
+**From source:**
+
+```sh
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # static site in dist/
+```
+
+## What's in the prototype
+
+- **Planets.** Each planet is a flat world that wraps on both axes (256 to 1024 blocks around), drawn with a curved horizon. From orbit the same terrain is painted onto a sphere, so the coastline you see from space is the one you land on. 3 to 4 biomes per planet out of nine, plus caves, ore veins, floating islands over quantum rift scars, and liquids that can be water, acid, lava or ice.
+- **Fauna.** 3 to 7 species per planet, assembled from voxel parts (eight body plans with horns, crests, tails, wings and shells) and named from a seeded syllable language. They graze, flee, herd, hunt, fly or burrow. Scanning them (F) logs a discovery and pays credits.
+- **Weather and hazards.** Day/night cycles, rain, electrical storms, acid rain, blizzards, ash and dust storms, aurora at night. Each world type has a hazard your suit shield absorbs; shelter overhead and the ship protect you, and Lumite ore recharges the suit.
+- **Ships.** A ship is a set of blocks, and the blocks decide its stats: thrusters for acceleration, reactors for power, wings for turning in atmosphere, pulse drive rings for in-system cruising, warp coils for jump range, cargo bays, shields and lasers. Ships are edited in the station shipyard, or you can buy one of three premade hulls.
+- **Three speeds.** Thrusters and boost for flying over a planet, the pulse drive for crossing a system, and warp jumps between systems from the galaxy map (each jump spends a warp cell).
+- **Orbit to ground.** Fly into a planet's atmosphere for an entry burn that drops you over the matching spot on the surface. Climb above altitude 150 to leave again.
+- **Stations.** Interiors are built from modular rooms (hangar, market, shipyard bay, observation dome, reactor, habs, an empty room for building). Dock by flying slowly into the hangar and pressing E.
+- **Economy.** Station prices depend on the system's economy, a seeded variance, recent player trades and your reputation with the faction that owns the system.
+- **Traffic.** Traders fly between stations and planets, police patrol, and pirates turn up more often in lawless systems. Shooting traders or police costs reputation.
+- **Anomalies.** Black holes pull your ship in and throw you to a distant system if you cross the event horizon. Ringworld fragments are engineered strips over a void. Glitch planets have terraced terrain, floating error cubes, gravity flips and malformed creatures.
+
+## Controls
+
+| On foot | |
+| --- | --- |
+| WASD, Shift | move, sprint |
+| Space | jump; hold in the air for the jetpack |
+| Hold LMB / RMB | mine / place |
+| 1–9, wheel | pick a block |
+| F | scan |
+| R | recharge suit with Lumite |
+| E | board ship, use terminals |
+
+| Ship | |
+| --- | --- |
+| Mouse, W/S | steer, throttle |
+| A/D | strafe (atmosphere), roll (space) |
+| Space / Ctrl | climb / descend in atmosphere |
+| Shift | boost |
+| Hold Tab or J | pulse drive |
+| LMB | lasers, if the ship has them |
+| T / G / X | cycle target / galaxy map / jettison cargo |
+| E | land, or request docking |
+
+H shows the controls in game, M mutes, ESC releases the mouse or closes a panel.
+
+## Code
+
+TypeScript, Three.js, Vite. Chunk generation and greedy meshing run in Web Workers. Noise is `simplex-noise` driven by a seeded hash RNG.
+
+| Path | Contents |
+| --- | --- |
+| `src/core` | seeds and RNG, name generator, block registry, universe (galaxy, systems), pixel renderer, input, audio |
+| `src/world` | terrain generator, greedy mesher, chunk worker, chunk streaming, curved-horizon material |
+| `src/surface`, `src/player`, `src/weather` | on-foot and low-altitude play, sky, weather and hazards |
+| `src/fauna` | species generation, creature meshes, creature AI |
+| `src/ship` | part catalogue, stat calculation, ship meshes, flight model, shipyard editor |
+| `src/space`, `src/galaxy` | system flight, NPC traffic, combat, docking, galaxy map and warp |
+| `src/station`, `src/economy` | station interior generator, goods, prices, trade screen |
+| `src/save` | IndexedDB saves and the world edit diffs |
+
+`ARCHITECTURE.md` lists the module contracts.
+
+The pixel look comes from rendering at a third of the screen resolution, then upscaling with a 4×4 ordered dither and a reduced colour depth. All textures are generated at runtime from each planet's palette.
+
+## Tests
+
+```sh
+npm test         # vitest: seeds, terrain, meshing, save diffs, ship stats, universe, stations, economy, fauna
+npm run smoke    # headless Chrome run through every game mode (needs `vite preview` on port 4173)
+```
+
+CI runs the type check, the unit tests, a production build and the browser smoke test on every push.
+
+## Audio
+
+Sound cues load from `public/audio/sfx/` and music from `public/audio/music/`. When a file is missing the game plays a small synthesized blip for that cue instead.
