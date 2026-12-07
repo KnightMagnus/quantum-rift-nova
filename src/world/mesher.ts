@@ -1,13 +1,20 @@
-import { BLOCKS, isOpaque, tileFor } from '../core/blocks';
+import { BLOCKS, OPAQUE, tileFor } from '../core/blocks';
+import type { LightField } from './light';
+import { shapeBoxes } from './shapes';
 
 // Greedy mesher with per-vertex ambient occlusion.
 // Input is a padded volume: (sx+2) x sy x (sz+2), with a one-voxel border of neighbour data on x/z.
 // Faces with uniform AO merge into big quads; faces with AO gradients stay 1x1 so shading stays correct.
+// Lighting is flat per face (the light of the cell the face looks into) so quads only merge across equal light:
+// stepped, chunky light falloff that fits the pixel look. Non-cube blocks (stairs, doors...) go through a small box pass.
+
+const isOpaque = (id: number) => OPAQUE[id] === 1;
 
 export interface MeshData {
   positions: Float32Array; // xyz
   st: Float32Array; // texture coords in block units
   info: Float32Array; // tile, shade, emissive
+  light: Uint8Array; // r, g, b block light, sky light (0..255 = level*17)
   indices: Uint32Array;
 }
 
@@ -23,6 +30,7 @@ class Builder {
   pos: number[] = [];
   st: number[] = [];
   info: number[] = [];
+  light: number[] = [];
   ind: number[] = [];
   n = 0;
   finish(): MeshData {
@@ -30,21 +38,42 @@ class Builder {
       positions: new Float32Array(this.pos),
       st: new Float32Array(this.st),
       info: new Float32Array(this.info),
+      light: new Uint8Array(this.light),
       indices: new Uint32Array(this.ind),
     };
   }
 }
 
+export interface MeshOptions {
+  /** Border width of the padded volume on x/z (default 1). */
+  pad?: number;
+  /** Light for the whole padded volume. Without it everything is lit by full sky light. */
+  light?: LightField;
+}
+
+const FULL_SKY = 15 << 12;
+
 /**
- * @param vol padded voxel data, index = (y*(sz+2) + (z+1))*(sx+2) + (x+1)
+ * @param vol padded voxel data, index = (y*(sz+2p) + (z+p))*(sx+2p) + (x+p), p = opts.pad (default 1)
  */
-export function greedyMesh(vol: Uint8Array, sx: number, sy: number, sz: number): MeshResult {
-  const PX = sx + 2,
-    PZ = sz + 2;
+export function greedyMesh(vol: Uint8Array, sx: number, sy: number, sz: number, opts: MeshOptions = {}): MeshResult {
+  const P = opts.pad ?? 1;
+  const PX = sx + 2 * P,
+    PZ = sz + 2 * P;
   const get = (x: number, y: number, z: number): number => {
     if (y < 0 || y >= sy) return 0;
-    return vol[(y * PZ + (z + 1)) * PX + (x + 1)];
+    return vol[(y * PZ + (z + P)) * PX + (x + P)];
   };
+  const L = opts.light;
+  /** Packed light (sky<<12 | r<<8 | g<<4 | b) of a cell. */
+  const lightAt = (x: number, y: number, z: number): number => {
+    if (y >= sy) return FULL_SKY;
+    if (y < 0) return 0;
+    if (!L) return FULL_SKY;
+    const i = (y * PZ + (z + P)) * PX + (x + P);
+    return (L.sky[i] << 12) | (L.r[i] << 8) | (L.g[i] << 4) | L.b[i];
+  };
+  const maskL = new Int32Array(Math.max(sx * sy, sy * sz, sx * sz));
   const opaqueB = new Builder();
   const transB = new Builder();
   const dims = [sx, sy, sz];
@@ -71,7 +100,7 @@ export function greedyMesh(vol: Uint8Array, sx: number, sy: number, sz: number):
             pos[v] = j;
             const a = get(pos[0], pos[1], pos[2]);
             mask[mi] = 0;
-            if (a === 0) continue;
+            if (a === 0 || BLOCKS[a].shape) continue;
             const b = get(pos[0] + q[0], pos[1] + q[1], pos[2] + q[2]);
             const aOp = isOpaque(a);
             if (aOp) {
@@ -98,6 +127,7 @@ export function greedyMesh(vol: Uint8Array, sx: number, sy: number, sz: number):
               ao = corner(-1, -1) | (corner(1, -1) << 2) | (corner(1, 1) << 4) | (corner(-1, 1) << 6);
             } else ao = 0xff;
             mask[mi] = ((a << 8) | ao) + 1;
+            maskL[mi] = BLOCKS[a].emissive ? 0 : lightAt(lx, ly, lz);
           }
         }
         // greedy merge
@@ -113,17 +143,19 @@ export function greedyMesh(vol: Uint8Array, sx: number, sy: number, sz: number):
             const ao = (key - 1) & 0xff;
             const uniform = ao === 0xff || ao === 0x00 || ao === 0x55 || ao === 0xaa;
             let w = 1;
-            if (uniform) while (i + w < du && mask[mi + w] === key) w++;
+            const lk = maskL[mi];
+            if (uniform) while (i + w < du && mask[mi + w] === key && maskL[mi + w] === lk) w++;
             let h = 1;
             if (uniform) {
               outer: for (; j + h < dv; h++) {
-                for (let k = 0; k < w; k++) if (mask[mi + k + h * du] !== key) break outer;
+                for (let k = 0; k < w; k++) if (mask[mi + k + h * du] !== key || maskL[mi + k + h * du] !== lk) break outer;
               }
             }
             const block = (key - 1) >> 8;
             const def = BLOCKS[block];
             const bld = def.transparent ? transB : opaqueB;
-            emitQuad(bld, d, u, v, dir, slice, i, j, w, h, face, block, ao);
+            const aos = [ao & 3, (ao >> 2) & 3, (ao >> 4) & 3, (ao >> 6) & 3];
+            emitFace(bld, d, u, v, dir, slice + (dir === 1 ? 1 : 0) + (def.liquid && face === 2 ? -0.12 : 0), i, j, i + w, j + h, face, block, tileFor(block, face), aos, lk);
             for (let hh = 0; hh < h; hh++) for (let k = 0; k < w; k++) mask[mi + k + hh * du] = 0;
             i += w;
             mi += w;
@@ -132,29 +164,77 @@ export function greedyMesh(vol: Uint8Array, sx: number, sy: number, sz: number):
       }
     }
   }
+
+  // ---- shape pass: stairs, slabs, doors, ladders... ----
+  const NO_AO = [3, 3, 3, 3];
+  for (let y = 0; y < sy; y++)
+    for (let z = 0; z < sz; z++)
+      for (let x = 0; x < sx; x++) {
+        const a = get(x, y, z);
+        if (a === 0) continue;
+        const def = BLOCKS[a];
+        if (!def.shape) continue;
+        const bld = def.transparent ? transB : opaqueB;
+        const lk = def.emissive ? 0 : lightAt(x, y, z);
+        const cell = [x, y, z];
+        for (const box of shapeBoxes(a)) {
+          for (let d = 0; d < 3; d++) {
+            const u = (d + 1) % 3,
+              v = (d + 2) % 3;
+            for (let dir = 1; dir >= -1; dir -= 2) {
+              const face = d * 2 + (dir === 1 ? 0 : 1);
+              const plane = dir === 1 ? box.max[d] : box.min[d];
+              if ((dir === 1 && plane >= 1) || (dir === -1 && plane <= 0)) {
+                const n = [x, y, z];
+                n[d] += dir;
+                if (isOpaque(get(n[0], n[1], n[2]))) continue;
+              }
+              const tile = box.tile ?? tileFor(a, face);
+              emitFace(bld, d, u, v, dir, cell[d] + plane, cell[u] + box.min[u], cell[v] + box.min[v], cell[u] + box.max[u], cell[v] + box.max[v], face, a, tile, NO_AO, lk);
+            }
+          }
+        }
+      }
   return { opaque: opaqueB.finish(), transparent: transB.finish() };
 }
 
-function emitQuad(b: Builder, d: number, u: number, v: number, dir: number, slice: number, i: number, j: number, w: number, h: number, face: number, block: number, ao: number) {
+/** Emit one axis-aligned face: plane at `base` on axis d, spanning [u0,u1] x [v0,v1]. */
+function emitFace(
+  b: Builder,
+  d: number,
+  u: number,
+  v: number,
+  dir: number,
+  base: number,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+  face: number,
+  block: number,
+  tile: number,
+  aos: number[],
+  lk: number,
+) {
   const def = BLOCKS[block];
-  const tile = tileFor(block, face);
   const em = def.emissive ? 1 : 0;
-  const base = slice + (dir === 1 ? 1 : 0);
   const corners: [number, number][] = [
-    [i, j],
-    [i + w, j],
-    [i + w, j + h],
-    [i, j + h],
+    [u0, v0],
+    [u1, v0],
+    [u1, v1],
+    [u0, v1],
   ];
-  const aos = [ao & 3, (ao >> 2) & 3, (ao >> 4) & 3, (ao >> 6) & 3];
-  // liquids sit a little lower on top
-  const drop = def.liquid && face === 2 ? -0.12 : 0;
+  const lr = ((lk >> 8) & 15) * 17,
+    lg = ((lk >> 4) & 15) * 17,
+    lb = (lk & 15) * 17,
+    ls = ((lk >> 12) & 15) * 17;
   for (let c = 0; c < 4; c++) {
     const p = [0, 0, 0];
-    p[d] = base + drop;
+    p[d] = base;
     p[u] = corners[c][0];
     p[v] = corners[c][1];
     b.pos.push(p[0], p[1], p[2]);
+    b.light.push(lr, lg, lb, ls);
     // texture coords: s horizontal, t vertical (y up on side faces)
     if (d === 0) b.st.push(p[2], p[1]);
     else if (d === 1) b.st.push(p[0], p[2]);

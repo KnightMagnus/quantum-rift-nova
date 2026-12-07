@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { CHUNK, HEIGHT } from './planet';
 import { VOL, idx } from './terrain';
-import { padChunk, type MeshData, type MeshResult } from './mesher';
+import type { MeshData, MeshResult } from './mesher';
+import { LIGHT_PAD } from './light';
 import { worldWraps, type WorldParams } from './source';
 import { EditStore } from '../save/edits';
-import { BLOCKS, isSolid } from '../core/blocks';
+import { BLOCKS, isSolid, OPAQUE, LIGHT_R, LIGHT_G, LIGHT_B } from '../core/blocks';
 import { makeAtlasTexture } from '../core/textures';
 import { makeVoxelMaterial } from './voxelMaterial';
 import type { WorkerRequest } from './chunkWorker';
@@ -168,26 +169,36 @@ export class VoxelWorld {
 
   private requestMesh(c: Chunk) {
     c.meshing = true;
-    const vol = padChunk(
-      CHUNK,
-      HEIGHT,
-      CHUNK,
-      (x, y, z) => c.voxels![idx(x, y, z)],
-      (x, y, z) => this.getLocal(c.cx, c.cz, x, y, z),
-    );
-    this.post({ type: 'mesh', worldId: this.id, key: c.key, rev: c.rev, vol, sx: CHUNK, sy: HEIGHT, sz: CHUNK }, [vol.buffer]);
+    const vol = this.padVolume(c, LIGHT_PAD);
+    this.post({ type: 'mesh', worldId: this.id, key: c.key, rev: c.rev, vol, sx: CHUNK, sy: HEIGHT, sz: CHUNK, pad: LIGHT_PAD }, [vol.buffer]);
   }
 
-  /** Block lookup relative to a chunk origin; x/z may spill into neighbours. */
-  private getLocal(cx: number, cz: number, x: number, y: number, z: number): number {
-    const ox = Math.floor(x / CHUNK),
-      oz = Math.floor(z / CHUNK);
-    const nx = this.wrapC(cx + ox),
-      nz = this.wrapC(cz + oz);
-    if (!this.inBounds(nx, nz)) return 0;
-    const n = this.chunks.get(VoxelWorld.ckey(nx, nz));
-    if (!n || !n.voxels) return 0;
-    return n.voxels[idx(x - ox * CHUNK, y, z - oz * CHUNK)];
+  /** Chunk voxels plus a P-wide border from the 3x3 neighbours (P < CHUNK), copied as x-runs. */
+  padVolume(c: Chunk, P: number): Uint8Array {
+    const PX = CHUNK + 2 * P,
+      PZ = CHUNK + 2 * P;
+    const out = new Uint8Array(PX * PZ * HEIGHT);
+    // x segments: [-P,0) from left neighbour, [0,CHUNK) centre, [CHUNK,CHUNK+P) right neighbour
+    const segs: [number, number, number][] = [
+      [-1, CHUNK - P, CHUNK],
+      [0, 0, CHUNK],
+      [1, 0, P],
+    ];
+    for (let pz = 0; pz < PZ; pz++) {
+      const wz = pz - P;
+      const oz = wz < 0 ? -1 : wz >= CHUNK ? 1 : 0;
+      const lz = wz - oz * CHUNK;
+      let dst = 0;
+      for (const [ox, x0, x1] of segs) {
+        const nx = this.wrapC(c.cx + ox),
+          nz = this.wrapC(c.cz + oz);
+        const n = ox === 0 && oz === 0 ? c : this.inBounds(nx, nz) ? this.chunks.get(VoxelWorld.ckey(nx, nz)) : undefined;
+        const v = n?.voxels;
+        if (v) for (let y = 0; y < HEIGHT; y++) out.set(v.subarray(idx(x0, y, lz), idx(x0, y, lz) + (x1 - x0)), (y * PZ + pz) * PX + dst);
+        dst += x1 - x0;
+      }
+    }
+    return out;
   }
 
   private onWorker(m: { type: string; worldId: number; key: string; voxels?: Uint8Array; rev?: number; mesh?: MeshResult }) {
@@ -218,6 +229,7 @@ export class VoxelWorld {
     g.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
     g.setAttribute('st', new THREE.BufferAttribute(data.st, 2));
     g.setAttribute('info', new THREE.BufferAttribute(data.info, 3));
+    g.setAttribute('light', new THREE.BufferAttribute(data.light, 4, true));
     g.setIndex(new THREE.BufferAttribute(data.indices, 1));
     g.computeBoundingSphere();
     // curvature moves vertices, so give culling some slack
@@ -293,16 +305,23 @@ export class VoxelWorld {
   setBlock(x: number, y: number, z: number, block: number): boolean {
     const [c, i] = this.locate(x, y, z);
     if (!c || !c.voxels || i < 0) return false;
+    const old = c.voxels[i];
     c.voxels[i] = block;
     c.rev++;
     this.edits.set(this.key, c.key, i, block);
-    // neighbours need remeshing if on a border (faces + AO)
+    // neighbours need remeshing if on a border (faces + AO), or within light range when light can change
     const bx = Math.floor(x),
       bz = Math.floor(z);
     const lx = bx - Math.floor(bx / CHUNK) * CHUNK,
       lz = bz - Math.floor(bz / CHUNK) * CHUNK;
-    const dxs = lx === 0 ? [-1, 0] : lx === CHUNK - 1 ? [0, 1] : [0];
-    const dzs = lz === 0 ? [-1, 0] : lz === CHUNK - 1 ? [0, 1] : [0];
+    const relight = OPAQUE[old] !== OPAQUE[block] || LIGHT_R[old] + LIGHT_G[old] + LIGHT_B[old] + LIGHT_R[block] + LIGHT_G[block] + LIGHT_B[block] > 0;
+    const R = relight ? LIGHT_PAD : 1;
+    const dxs = [0],
+      dzs = [0];
+    if (lx < R) dxs.push(-1);
+    if (lx >= CHUNK - R) dxs.push(1);
+    if (lz < R) dzs.push(-1);
+    if (lz >= CHUNK - R) dzs.push(1);
     for (const dx of dxs)
       for (const dz of dzs) {
         if (!dx && !dz) continue;
@@ -343,7 +362,7 @@ export class VoxelWorld {
       t = 0;
     while (t <= maxDist) {
       const b = this.getBlock(x, y, z);
-      if (b > 0 && (BLOCKS[b].solid || (hitLiquid && BLOCKS[b].liquid))) return { x, y, z, nx, ny, nz, block: b, dist: t };
+      if (b > 0 && (!BLOCKS[b].liquid || hitLiquid)) return { x, y, z, nx, ny, nz, block: b, dist: t };
       if (tmx < tmy && tmx < tmz) {
         x += sx;
         t = tmx;

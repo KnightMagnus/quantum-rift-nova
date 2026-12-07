@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { B, ATLAS_COLS, ATLAS_ROWS, TILE_PX, TILE_SIDE } from './blocks';
+import { B, ATLAS_COLS, ATLAS_ROWS, TILE_PX, TILE_SIDE, TILE } from './blocks';
 import { Rng, hash32 } from './rng';
 import type { PlanetPalette } from '../world/planet';
 
@@ -184,9 +184,94 @@ export function paintAtlas(pal: PlanetPalette, seed: number): HTMLCanvasElement 
   // basalt column tops: hexagonal-ish rim
   tile(TILE_SIDE.BASALT_TOP, (x, y) => (x === 0 || y === 0 || (x === 7 && y > 1) || (y === 7 && x > 1) ? [40, 36, 40] : (x + y) % 5 === 0 ? [72, 66, 70] : [58, 52, 56]));
   void r;
+  paintBuilding(tile, speckle, pal);
 
   ctx.putImageData(img, 0, 0);
   return canvas;
+}
+
+type TileFn = (t: number, fn: (x: number, y: number) => RGB | [number, number, number, number]) => void;
+type SpeckleFn = (base: RGB, amt?: number, salt?: number) => (x: number, y: number) => RGB;
+
+/** Building-set tiles. Fixed colours (they are manufactured), except planks which follow the local stalks. */
+function paintBuilding(tile: TileFn, speckle: SpeckleFn, pal: PlanetPalette) {
+  const plate = (c: RGB) => (x: number, y: number): RGB =>
+    x === 0 || y === 0 ? shade(c, 1.18) : x === 7 || y === 7 ? shade(c, 0.66) : (x === 1 && y === 1) || (x === 6 && y === 6) || (x === 6 && y === 1) || (x === 1 && y === 6) ? shade(c, 0.5) : y === 4 && x > 1 && x < 6 ? shade(c, 0.9) : c;
+  const hulls: [string, RGB][] = [
+    ['WHITE', [214, 218, 224]],
+    ['DARK', [62, 64, 74]],
+    ['RED', [186, 52, 46]],
+    ['ORANGE', [222, 120, 36]],
+    ['YELLOW', [226, 190, 48]],
+    ['GREEN', [70, 150, 72]],
+    ['BLUE', [52, 96, 186]],
+    ['VIOLET', [118, 66, 170]],
+  ];
+  for (const [k, c] of hulls) tile(TILE[`HULL_${k}`], plate(c));
+  const conc: RGB = [150, 148, 142];
+  const cs = speckle(conc, 0.1, 801);
+  tile(TILE.CONCRETE, (x, y) => ((x === 2 && y === 5) || (x === 6 && y === 2) ? shade(conc, 0.7) : cs(x, y)));
+  const pl: RGB = [226, 218, 200];
+  tile(TILE.PLASTER, (x, y) => ((x * 3 + y * 5) % 11 === 0 ? shade(pl, 0.92) : (x + y * 7) % 13 === 0 ? shade(pl, 1.05) : pl));
+  const br: RGB = [160, 82, 60];
+  tile(TILE.BRICK, (x, y) => {
+    const row = y >> 2;
+    const off = row % 2 ? 2 : 6;
+    if (y % 4 === 3 || (x + off) % 8 === 0) return [110, 104, 96];
+    return (x * 5 + y * 3) % 7 === 0 ? shade(br, 1.12) : (x + y) % 5 === 0 ? shade(br, 0.88) : br;
+  });
+  tile(TILE.GRATING, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? [92, 96, 104] : x % 2 === 1 && y % 2 === 1 ? [0, 0, 0, 0] : (x + y) % 2 ? [124, 128, 136] : [100, 104, 112]));
+  tile(TILE.GLASS_FRAMED, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? [70, 74, 84, 255] : x === 1 || y === 1 ? [120, 126, 138, 255] : x === y ? [255, 255, 255, 110] : [160, 210, 240, 46]));
+  tile(TILE.GLASS_TINTED, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? [40, 40, 52, 255] : x + y === 9 ? [140, 120, 180, 150] : [50, 40, 80, 150]));
+  const wood = mixc(pal.trunks[0], [170, 120, 70], 0.5);
+  tile(TILE.PLANKS, (x, y) => (y % 4 === 3 ? shade(wood, 0.62) : (y < 4 ? x === 5 : x === 2) ? shade(wood, 0.75) : (x * 3 + y) % 7 === 0 ? shade(wood, 1.14) : wood));
+  const pil: RGB = [180, 176, 168];
+  tile(TILE.PILLAR, (x, y) => (x === 0 || x === 7 ? shade(pil, 0.6) : x === 2 || x === 5 ? shade(pil, 0.85) : y === 0 || y === 7 ? shade(pil, 1.1) : pil));
+  tile(TILE.PILLAR_TOP, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? shade(pil, 0.6) : (x === 3 || x === 4) && (y === 3 || y === 4) ? shade(pil, 0.8) : pil));
+  const steel: RGB = [96, 104, 120];
+  tile(TILE.BEAM, (x, y) => (y === 0 || y === 7 ? shade(steel, 1.2) : y === 1 || y === 6 ? shade(steel, 0.7) : x === 3 || x === 4 ? shade(steel, 0.9) : (x + y) % 6 === 0 ? [230, 170, 40] : steel));
+  tile(TILE.LADDER, (x, y) => (x === 1 || x === 6 ? [150, 120, 70] : y % 3 === 1 ? [190, 156, 96] : [0, 0, 0, 0]));
+  tile(TILE.RAILING, (x, y) => (y < 2 ? [240, 180, 40] : y === 5 ? [200, 150, 40] : x === 0 || x === 7 ? [90, 90, 100] : [200, 150, 40]));
+  tile(TILE.PIPE, (x, y) => (y === 0 || y === 7 ? [70, 76, 86] : y === 2 ? [190, 200, 210] : x % 4 === 0 ? [80, 160, 120] : [120, 130, 142]));
+  tile(TILE.CRATE, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 || x === y || x === 7 - y ? shade(wood, 0.62) : (x * 5 + y) % 6 === 0 ? shade(wood, 1.12) : wood));
+  tile(TILE.CRATE_TOP, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? shade(wood, 0.62) : y % 3 === 0 ? shade(wood, 0.8) : wood));
+  tile(TILE.CRATE_METAL, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? [40, 44, 52] : y === 3 ? [230, 160, 30] : x % 2 ? [74, 110, 140] : [62, 96, 124]));
+  tile(TILE.SCREEN, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? [44, 46, 56] : y === 2 && x < 6 ? [140, 255, 230] : y === 4 && x < 4 ? [90, 220, 255] : y === 5 && x > 2 ? [255, 200, 90] : [10, 40, 52]));
+  tile(TILE.SIGN, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? [40, 40, 46] : ((x + y) >> 1) % 2 ? [250, 200, 40] : [30, 30, 34]));
+  const pot: RGB = [170, 96, 64];
+  tile(TILE.POT, (x, y) => (y === 0 ? shade(pot, 1.2) : y === 1 ? shade(pot, 0.7) : (x + y) % 4 === 0 ? shade(pot, 0.9) : pot));
+  const leaf = pal.canopies[0];
+  tile(TILE.PLANT, (x, y) => ((x + y * 3) % 5 === 0 ? shade(leaf, 1.3) : (x * y) % 3 === 0 ? shade(leaf, 0.7) : leaf));
+  const lamps: [string, RGB][] = [
+    ['WHITE', [250, 250, 250]],
+    ['AMBER', [255, 180, 60]],
+    ['RED', [255, 70, 60]],
+    ['GREEN', [90, 255, 110]],
+    ['BLUE', [90, 140, 255]],
+    ['VIOLET', [200, 110, 255]],
+    ['CYAN', [90, 240, 255]],
+  ];
+  for (const [k, c] of lamps)
+    tile(TILE[`LAMP_${k}`], (x, y) => {
+      if (x === 0 || y === 0 || x === 7 || y === 7) return [64, 62, 70];
+      const d = Math.abs(x - 3.5) + Math.abs(y - 3.5);
+      return d < 2 ? mixc(c, [255, 255, 255], 0.6) : (x === 1 || x === 6) && (y === 1 || y === 6) ? shade(c, 0.6) : c;
+    });
+  tile(TILE.STRIP_CYAN, (x, y) => (y % 4 === 0 ? [40, 50, 60] : x % 2 ? [130, 250, 255] : [70, 210, 240]));
+  tile(TILE.STRIP_AMBER, (x, y) => (y % 4 === 0 ? [60, 50, 40] : x % 2 ? [255, 210, 110] : [240, 150, 40]));
+  const glow = (c: RGB) => (x: number, y: number): RGB => ((x + y) % 4 === 0 ? mixc(c, [255, 255, 255], 0.5) : (x * 3 + y) % 5 === 0 ? shade(c, 0.8) : c);
+  tile(TILE.GLOW_PINK, glow([255, 120, 200]));
+  tile(TILE.GLOW_LIME, glow([170, 255, 90]));
+  const door: RGB = [150, 154, 166];
+  tile(TILE.DOOR_LO, (x, y) => (x === 0 || x === 7 ? [60, 62, 72] : y === 7 ? [60, 62, 72] : x === 5 && (y === 1 || y === 2) ? [240, 180, 40] : y === 4 ? shade(door, 0.8) : door));
+  tile(TILE.DOOR_HI, (x, y) => (x === 0 || x === 7 || y === 0 ? [60, 62, 72] : y > 1 && y < 6 && x > 1 && x < 6 ? [150, 210, 240] : door));
+  tile(TILE.AIRLOCK, (x, y) => (x === 0 || x === 7 ? [60, 60, 70] : x === 3 || x === 4 ? (y % 2 ? [240, 170, 30] : [40, 40, 46]) : y === 2 ? [90, 255, 140] : [120, 124, 136]));
+  tile(TILE.HATCH, (x, y) => (x === 0 || y === 0 || x === 7 || y === 7 ? [240, 170, 30] : x === 3 || x === 4 ? [60, 62, 72] : (x + y) % 3 ? [110, 114, 126] : [96, 100, 112]));
+  tile(TILE.BASE, (x, y) => (x === 0 || x === 7 || y === 0 || y === 7 ? [60, 62, 72] : y === 1 ? [240, 170, 30] : y > 2 && y < 6 && x > 1 && x < 6 ? ((x + y) % 2 ? [120, 255, 220] : [40, 140, 160]) : [24, 30, 40]));
+  tile(TILE.BASE_TOP, (x, y) => {
+    const d = Math.abs(x - 3.5) + Math.abs(y - 3.5);
+    return d < 1.5 ? [200, 255, 255] : d < 3 ? [80, 220, 240] : x === 0 || y === 0 || x === 7 || y === 7 ? [60, 62, 72] : [30, 40, 52];
+  });
 }
 
 export function makeAtlasTexture(pal: PlanetPalette, seed: number): THREE.Texture {

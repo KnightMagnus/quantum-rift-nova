@@ -62,6 +62,14 @@ A planet's flat world wraps on both axes (`wrapChunks * 16` blocks). The space-v
 - `station/stationGen.ts`: `StationParams`, `StationGen` (voxel source for station interiors), `stationParams(info, sys)`, `stationLayout(params)` (spawn, pad, terminals, shipyard console positions).
 - `economy/market.ts` (pure prices/trading), `economy/tradeUI.ts`: `openTradePanel(ctx, station)`.
 
+## Building, light and bases
+
+- `core/blocks.ts`: ids are append-only. Ids 0..55 use `tile = id`; tiles 56..63 are legacy side faces; every block from id 56 on gets an explicit tile from `T()` (atlas is 16x16 tiles of 8 px = 128x128, `ATLAS_COLS/ROWS`). Extra def fields: `light` (RGB 0..15 emission), `shape` (non-cube, see `world/shapes.ts`), `facing`, `cutout`, `colH` (collision height), `leaky` (not airtight), `noStep`, `climbable`, `variantOf` (orientation/open variants fold back to one inventory item), `cat` (build-menu category). `orientBlock(item, facing, normal)` picks the variant to place; `TOGGLE` maps doors/airlocks/hatches open<->closed. `OPAQUE`/`LIGHT_*` lookup tables are the hot path.
+- Light (`world/light.ts`): per chunk in the worker, over the chunk padded by `LIGHT_PAD` (13) blocks on x/z (`VoxelWorld.padVolume`). Sky light 15 down open columns then flood-fills (-1 per block, liquids -2 per block straight down); block light flood-fills RGB from emitters, stopped by opaque blocks. Stations disable sky light (full ambient). The mesher bakes flat per-face light (the cell a face looks into) into a `light` vertex attribute (RGBA8: block RGB + sky); quads only merge across equal light. `setBlock` re-meshes neighbours within `LIGHT_PAD` only when opacity or emission changed.
+- Shapes: stairs, slabs, ladders, railings, pipes, pots, light strips, doors, open airlocks, hatches are drawn by a box pass after the greedy pass; they never cull neighbours.
+- `world/building.ts`: `toggleDoor` (whole stacked door/airlock), `sealedRoom` (pressurisation flood fill: sealed if the air pocket closes within N cells without reaching open sky / unloaded chunks), `findBases` (Base Computers are read from the `EditStore`, so bases persist with world edits; names in `GameState.baseNames`), `baseAt` (claim radius 32, wrap aware).
+- `economy/crafting.ts`: `RECIPES`, `craft`, `craftable` (pure). `ui/buildMenu.ts`: build catalogue + crafting panel (Tab / C). Bases panel: B.
+
 ## Tests
 
 Vitest, files in `tests/*.test.ts`. Test pure logic (no WebGL): determinism, generation, meshing, save diffs, ship stats, market maths. `npm test`.

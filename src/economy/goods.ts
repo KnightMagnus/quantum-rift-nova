@@ -46,6 +46,39 @@ const g = (id: number, name: string, base: number, kind: GoodKind, produced: Eco
   ...extra,
 });
 
+const BUILD_STOCK: [number, number, Economy][] = [
+  ...[B.HULL_WHITE, B.HULL_DARK, B.HULL_RED, B.HULL_ORANGE, B.HULL_YELLOW, B.HULL_GREEN, B.HULL_BLUE, B.HULL_VIOLET].map((id): [number, number, Economy] => [id, 11, 'Industrial']),
+  [B.CONCRETE, 4, 'Industrial'],
+  [B.PLASTER, 4, 'Agrarian'],
+  [B.BRICK, 5, 'Agrarian'],
+  [B.GRATING, 6, 'Industrial'],
+  [B.GLASS_FRAMED, 8, 'High Tech'],
+  [B.GLASS_TINTED, 8, 'High Tech'],
+  [B.PLANKS, 3, 'Agrarian'],
+  [B.PILLAR, 5, 'Industrial'],
+  [B.BEAM, 6, 'Industrial'],
+  [B.STAIRS, 6, 'Industrial'],
+  [B.SLAB_CONCRETE, 3, 'Industrial'],
+  [B.SLAB_DECK, 4, 'Industrial'],
+  [B.LADDER, 4, 'Frontier'],
+  [B.RAILING, 4, 'Industrial'],
+  [B.PIPE, 4, 'Industrial'],
+  [B.CRATE, 5, 'Agrarian'],
+  [B.CRATE_METAL, 7, 'Industrial'],
+  [B.SCREEN, 18, 'High Tech'],
+  [B.SIGN, 5, 'Industrial'],
+  [B.PLANT_POT, 6, 'Agrarian'],
+  ...[B.LAMP_WHITE, B.LAMP_AMBER, B.LAMP_RED, B.LAMP_GREEN, B.LAMP_BLUE, B.LAMP_VIOLET, B.LAMP_CYAN].map((id): [number, number, Economy] => [id, 15, 'High Tech']),
+  [B.STRIP_CYAN, 8, 'High Tech'],
+  [B.STRIP_AMBER, 8, 'High Tech'],
+  [B.GLOW_PINK, 10, 'High Tech'],
+  [B.GLOW_LIME, 10, 'High Tech'],
+  [B.DOOR, 14, 'Industrial'],
+  [B.AIRLOCK, 22, 'High Tech'],
+  [B.HATCH, 14, 'Industrial'],
+  [B.BASE_COMPUTER, 120, 'High Tech'],
+];
+
 const bn = (id: number) => BLOCKS[id]?.name ?? `Block ${id}`;
 
 export const GOODS: Good[] = [
@@ -70,6 +103,8 @@ export const GOODS: Good[] = [
   g(B.GLASS, bn(B.GLASS), 6, 'build', ['High Tech'], [], { everywhere: true }),
   g(B.LAMP, bn(B.LAMP), 14, 'build', ['High Tech'], [], { everywhere: true }),
   g(B.PAD, bn(B.PAD), 16, 'build', ['Industrial'], [], { everywhere: true }),
+  // building expansion: every placeable building block is sold at trade terminals
+  ...BUILD_STOCK.map(([id, price, eco]) => g(id, bn(id), price, 'build', [eco], [], { everywhere: true })),
   // trade goods (cargo)
   g(TG.NANO_WEAVE, 'Nano Weave', 140, 'trade', ['High Tech'], ['Frontier', 'Agrarian'], { desc: 'Self-mending fabric spun by assembler swarms.' }),
   g(TG.SPORE_WINE, 'Spore Wine', 60, 'trade', ['Agrarian'], ['Mining', 'Industrial', 'Frontier'], { desc: 'Fermented cap spores. Fizzes in vacuum.' }),

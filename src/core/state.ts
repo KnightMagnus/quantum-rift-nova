@@ -34,6 +34,10 @@ export interface GameState {
   market: Record<string, Record<string, number>>; // stationKey -> commodity -> stock delta (player trading moves prices)
   location: Location;
   stats: { mined: number; placed: number; jumps: number; scans: number; kills: number };
+  /** Build-menu picks, most recent first (front of the hotbar). */
+  hotbarPins?: number[];
+  /** Player names for bases, keyed by BaseInfo.id (worldKey|x,y,z). The bases themselves live in the edit store. */
+  baseNames?: Record<string, string>;
 }
 
 export const ITEM = {

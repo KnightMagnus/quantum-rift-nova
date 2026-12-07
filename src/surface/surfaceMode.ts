@@ -14,6 +14,10 @@ import { audio } from '../core/audio';
 import { hash32, hashFloat } from '../core/rng';
 import { buildShipMesh, setExhaust, shipStats, makeFauna, stationParamsFor, stationLayoutFor, type FaunaLike } from '../integration';
 import type { ShipStats } from '../ship/types';
+import { findBases, baseAt, sealedRoom, toggleDoor, blockLabel, BASE_RADIUS, type BaseInfo } from '../world/building';
+import { openBuildMenu } from '../ui/buildMenu';
+import { Names } from '../core/names';
+import { isToggleable } from '../core/blocks';
 
 // On-foot + low-altitude flight mode for planets and station interiors.
 
@@ -70,6 +74,13 @@ export class SurfaceMode implements Mode {
   private lastLowShield = 0;
   private hotbarDirty = true;
 
+  // bases
+  private bases: BaseInfo[] = [];
+  private basesDirty = true;
+  private base: BaseInfo | null = null;
+  private pressurised = false;
+  private sealTimer = 0;
+
   constructor(readonly ctx: GameCtx) {}
 
   enter(args: ModeArgs) {
@@ -107,7 +118,24 @@ export class SurfaceMode implements Mode {
     this.player.gravity = this.planet ? this.planet.gravity : (this.stationP?.gravity ?? 22);
     this.player.onHotbarChange = () => (this.hotbarDirty = true);
     this.camera = this.player.camera;
-    this.scene.add(this.player.highlight);
+    this.scene.add(this.player.highlight, this.player.ghost);
+    this.basesDirty = true;
+    this.base = null;
+    this.pressurised = false;
+    this.player.onBreak = (id) => {
+      if (id === B.BASE_COMPUTER) this.basesDirty = true;
+    };
+    this.player.onPlace = (id, x, y, z) => {
+      if (id !== B.BASE_COMPUTER) return;
+      this.basesDirty = true;
+      const w = this.world!;
+      const bid = `${w.key}|${w.wrapB(x)},${y},${w.wrapB(z)}`;
+      const names = (this.ctx.state.baseNames ??= {});
+      names[bid] ??= `${Names.generic(hash32('base', x, y, z, this.ctx.state.galaxySeed))} Outpost`;
+      audio.play('complete');
+      this.ctx.hud.toast(`BASE ESTABLISHED: ${names[bid].toUpperCase()} · claim radius ${BASE_RADIUS} m`, 'good', 4000);
+      this.ctx.save();
+    };
     this.scene.add(this.hemi, this.sun, this.sun.target);
 
     // sky + weather
@@ -371,6 +399,14 @@ export class SurfaceMode implements Mode {
       if (suit.energy <= 0) this.die('MAULED');
     }
     if (!this.inShip && ctx.input.pressed('KeyF')) this.scan();
+    if (!this.inShip && (ctx.input.pressed('Tab') || ctx.input.pressed('KeyC'))) {
+      if (ctx.hud.panelOpen) ctx.hud.closePanel();
+      else this.openBuild();
+    }
+    if (ctx.input.pressed('KeyB')) {
+      if (ctx.hud.panelOpen) ctx.hud.closePanel();
+      else this.openBasesPanel();
+    }
     if (this.hotbarDirty) {
       this.hotbarDirty = false;
       player.drawHotbar(ctx.hud.hotbarEl);
@@ -396,6 +432,8 @@ export class SurfaceMode implements Mode {
         this.riftZone = c.rift > 0.5;
       }
       this.hazard = this.weather ? this.weather.hazard(this.sky!.daylight, this.sheltered, false, this.riftZone) : { kind: 'none', level: 0, raw: 0 };
+      this.updateBase(0.25);
+      if (this.base) this.hazard = { ...this.hazard, level: this.pressurised ? 0 : this.hazard.level * 0.6 };
     }
     // gravity
     let gs = this.riftZone ? 0.45 : 1;
@@ -429,8 +467,8 @@ export class SurfaceMode implements Mode {
         ctx.hud.toast(`SUIT SHIELD LOW · ${this.hazard.kind.toUpperCase()}  [R] recharge with Lumite`, 'warn');
       }
     } else {
-      suit.shield = Math.min(1, suit.shield + dt * 0.02);
-      if (this.sheltered) suit.energy = Math.min(1, suit.energy + dt * 0.01);
+      suit.shield = Math.min(1, suit.shield + dt * (this.pressurised ? 0.08 : 0.02));
+      if (this.sheltered) suit.energy = Math.min(1, suit.energy + dt * (this.pressurised ? 0.04 : 0.01));
     }
     if (ctx.input.pressed('KeyR')) {
       const inv = ctx.state.inventory;
@@ -448,6 +486,120 @@ export class SurfaceMode implements Mode {
     }
     if (suit.energy <= 0) this.die('SUIT FAILURE');
     if (player.pos.y < -20) this.die('LOST TO THE VOID');
+  }
+
+  // ---------- bases ----------
+  private updateBase(dt: number) {
+    const w = this.world!,
+      p = this.player!;
+    if (this.basesDirty) {
+      this.bases = findBases(this.ctx.edits, w.key);
+      this.basesDirty = false;
+    }
+    this.base = baseAt(this.bases, p.pos.x, p.pos.z, w.wraps ? w.W : 0);
+    p.jetDrain = this.base ? 0.3 : 1;
+    this.sealTimer -= dt;
+    if (!this.base) this.pressurised = false;
+    else if (this.sealTimer <= 0) {
+      this.sealTimer = 0.5;
+      const was = this.pressurised;
+      this.pressurised = sealedRoom((x, y, z) => w.getBlock(x, y, z), p.pos.x, p.pos.y + 0.5, p.pos.z, 3000).sealed;
+      if (this.pressurised && !was) {
+        audio.play('dock');
+        this.ctx.hud.toast('PRESSURISED · hazards sealed out', 'good');
+      }
+    }
+  }
+
+  baseName(b: BaseInfo): string {
+    return this.ctx.state.baseNames?.[b.id] ?? 'Unnamed Base';
+  }
+
+  private openBasesPanel() {
+    const ctx = this.ctx;
+    const all = findBases(ctx.edits);
+    const sys = ctx.system();
+    const here = this.world!.key;
+    const where = (wk: string) => {
+      const m = /^g\d+:s(\d+):(b|st)(\d+)$/.exec(wk);
+      if (!m) return wk;
+      const sid = Number(m[1]),
+        i = Number(m[3]);
+      if (sid !== sys.id) return `SYSTEM #${sid} · ${m[2] === 'b' ? 'BODY' : 'STATION'} ${i}`;
+      return m[2] === 'b' ? (sys.bodies[i]?.name ?? `BODY ${i}`) : (sys.stations[i]?.name ?? `STATION ${i}`);
+    };
+    const rows = all
+      .map((b, i) => {
+        const same = b.worldKey === here;
+        return `<tr><td>${this.baseName(b)}</td><td>${where(b.worldKey)}</td><td>${b.x}, ${b.y}, ${b.z}</td>
+          <td>${same ? `<button data-tp="${i}"${this.inShip ? ' disabled' : ''}>TELEPORT</button>` : '<span class="muted">other world</span>'}
+          <button data-rn="${i}">RENAME</button></td></tr>`;
+      })
+      .join('');
+    ctx.input.unlock();
+    const panel = ctx.hud.openPanel(
+      'BASES',
+      all.length
+        ? `<table><tr><th>NAME</th><th>WORLD</th><th>POS</th><th></th></tr>${rows}</table>
+           <p class="muted" style="font-size:12px">Each Base Computer claims ${BASE_RADIUS} m: hazards are weaker inside, sealed rooms are pressurised (no hazard, fast suit recharge) and the jetpack lasts three times longer.</p>`
+        : `<p>No bases yet. Craft a <span class="cy">Base Computer</span> (4 Ferrox, 2 Lumite, 2 Glass) in the build catalogue [TAB] or buy one at a station, then place it.</p>`,
+    );
+    panel.onclick = (e) => {
+      const el = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
+      if (!el || el.disabled) return;
+      if (el.dataset.tp) {
+        const b = all[Number(el.dataset.tp)];
+        const p = this.player!;
+        // the base chunk may not be streamed in yet: drop next to the computer, or above it until it loads
+        if (!p.dropTo(b.x + 1.5, b.z + 0.5, b.y + 3)) p.pos.set(b.x + 1.5, b.y + 2, b.z + 0.5);
+        p.vel.set(0, 0, 0);
+        audio.play('arrive');
+        ctx.hud.closePanel();
+        ctx.hud.toast(`TELEPORTED TO ${this.baseName(b).toUpperCase()}`, 'good');
+      } else if (el.dataset.rn) {
+        this.renameBase(all[Number(el.dataset.rn)]);
+      }
+    };
+  }
+
+  private renameBase(b: BaseInfo) {
+    const ctx = this.ctx;
+    const panel = ctx.hud.openPanel(
+      'BASE COMPUTER',
+      `<p>NAME <input id="base-name" maxlength="28" value="${this.baseName(b).replace(/"/g, '')}" style="font:inherit;background:#140a02;color:#ffb340;border:2px solid #a8661a;padding:4px;width:260px"/> <button id="base-ok">SAVE</button></p>
+       <p class="muted">POS ${b.x}, ${b.y}, ${b.z} · claim radius ${BASE_RADIUS} m</p>`,
+    );
+    ctx.input.unlock();
+    const inp = panel.querySelector('#base-name') as HTMLInputElement;
+    inp.focus();
+    const save = () => {
+      const v = inp.value.trim().slice(0, 28);
+      if (v) (ctx.state.baseNames ??= {})[b.id] = v;
+      audio.play('buy');
+      ctx.hud.closePanel();
+      ctx.save();
+    };
+    (panel.querySelector('#base-ok') as HTMLButtonElement).onclick = save;
+    inp.onkeydown = (e) => {
+      if (e.key === 'Enter') save();
+    };
+  }
+
+  private openBuild() {
+    const ctx = this.ctx,
+      p = this.player!;
+    ctx.input.unlock();
+    openBuildMenu({
+      hud: ctx.hud,
+      atlas: this.world!.atlas.image as HTMLCanvasElement,
+      inventory: ctx.state.inventory,
+      pin: (id) => p.pin(id),
+      selectedId: () => p.hotbar[p.selected],
+      onClose: () => {
+        this.hotbarDirty = true;
+        ctx.input.lock();
+      },
+    });
   }
 
   /** Glitch worlds: a nearby block hops somewhere else. */
@@ -645,6 +797,15 @@ export class SurfaceMode implements Mode {
             audio.play('undock');
           }
         }
+      } else if (look && look.dist < 5 && isToggleable(look.block)) {
+        const open = !BLOCKS[look.block].solid;
+        prompt = `[E] / RMB  ${open ? 'Close' : 'Open'} ${blockLabel(look.block).toLowerCase()}`;
+        if (E && toggleDoor(this.world!, look.x, look.y, look.z)) audio.play('open');
+      } else if (look && look.dist < 5 && look.block === B.BASE_COMPUTER) {
+        const w = this.world!;
+        const b = this.bases.find((x) => x.x === w.wrapB(look.x) && x.y === look.y && x.z === w.wrapB(look.z));
+        prompt = `[E] Base computer${b ? ' · ' + this.baseName(b) : ''}  ·  [B] bases`;
+        if (E && b) this.renameBase(b);
       } else if (look && look.dist < 4 && look.block === B.TERMINAL) {
         prompt = '[E] Trade terminal';
         if (E) {
@@ -729,13 +890,14 @@ export class SurfaceMode implements Mode {
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
     ].filter(Boolean);
+    if (this.base && !this.inShip) lines.push(`BASE ${this.baseName(this.base).toUpperCase()}${this.pressurised ? '  ·  PRESSURISED' : '  ·  UNSEALED'}`);
     ctx.hud.setLeft(lines.join('\n'));
     const w = this.weather;
     const right = [
       `${st.credits.toLocaleString()} CR`,
-      w ? `WEATHER ${WEATHER_LABEL[w.kind]}${w.auroraActive ? ' + AURORA' : ''}` : 'PRESSURISED',
+      this.pressurised && !this.inShip ? 'ATMOSPHERE PRESSURISED' : w ? `WEATHER ${WEATHER_LABEL[w.kind]}${w.auroraActive ? ' + AURORA' : ''}` : 'PRESSURISED',
       this.inShip ? 'HAZARD SHIELDED (SHIP)' : this.hazard.kind !== 'none' ? `HAZARD ${this.hazard.kind.toUpperCase()} ${Math.round(this.hazard.level * 100)}%${this.sheltered ? ' (SHELTER)' : ''}` : 'HAZARD NONE',
-      this.inShip ? `SPEED ${Math.round(this.shipVel.length())}  FUEL ${Math.round(st.shipFuel)}` : `[F] SCAN  [H] HELP`,
+      this.inShip ? `SPEED ${Math.round(this.shipVel.length())}  FUEL ${Math.round(st.shipFuel)}` : `[F] SCAN  [TAB] BUILD  [B] BASES  [H] HELP`,
     ];
     ctx.hud.setRight(right.join('\n'));
     const s = st.suit;

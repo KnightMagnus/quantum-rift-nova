@@ -98,7 +98,7 @@ function newGame(seed: number): GameState {
     systemId: 0,
     time: 0,
     credits: 500,
-    inventory: { [B.HULL]: 24, [B.LAMP]: 8, [B.GLASS]: 12, [B.LUMITE]: 3 },
+    inventory: { [B.HULL]: 24, [B.LAMP]: 8, [B.GLASS]: 12, [B.LUMITE]: 3, [B.CONCRETE]: 24, [B.LAMP_AMBER]: 4, [B.DOOR]: 1, [B.BASE_COMPUTER]: 1 },
     ship,
     shipFuel: stats.fuelCap,
     shipHull: 1,
@@ -189,8 +189,13 @@ function help() {
       <tr><th>ON FOOT</th><th></th></tr>
       <tr><td>WASD / Shift</td><td>move / sprint</td></tr>
       <tr><td>Space</td><td>jump, hold in air for jetpack</td></tr>
-      <tr><td>LMB hold / RMB</td><td>mine / place block</td></tr>
+      <tr><td>LMB hold / RMB</td><td>mine / place block (hold RMB to keep placing)</td></tr>
       <tr><td>1-9 / wheel</td><td>select block</td></tr>
+      <tr><td>Tab or C</td><td>build catalogue + crafting</td></tr>
+      <tr><td>Middle click</td><td>pick the block you look at</td></tr>
+      <tr><td>E / RMB on door</td><td>open / close doors, airlocks, hatches (Shift+RMB places)</td></tr>
+      <tr><td>B</td><td>bases (place a Base Computer to claim one)</td></tr>
+      <tr><td>W / Space on ladder</td><td>climb (S to go down)</td></tr>
       <tr><td>F</td><td>scan creature, plant or mineral</td></tr>
       <tr><td>R</td><td>recharge suit with Lumite ore</td></tr>
       <tr><td>E</td><td>board ship, use terminal</td></tr>

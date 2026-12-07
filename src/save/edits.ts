@@ -28,6 +28,16 @@ export class EditStore {
     return voxels;
   }
 
+  /** Every stored edit that set `block` (optionally in one world). */
+  find(block: number, worldKey?: string): { worldKey: string; chunkKey: string; index: number }[] {
+    const out: { worldKey: string; chunkKey: string; index: number }[] = [];
+    for (const [wk, w] of this.worlds) {
+      if (worldKey && wk !== worldKey) continue;
+      for (const [ck, c] of w) for (const [i, b] of c) if (b === block) out.push({ worldKey: wk, chunkKey: ck, index: i });
+    }
+    return out;
+  }
+
   count(worldKey?: string): number {
     let n = 0;
     for (const [wk, w] of this.worlds) {

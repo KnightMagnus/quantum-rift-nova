@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { VoxelWorld, RayHit } from '../world/world';
-import { BLOCKS, B, ATLAS_COLS, TILE_PX } from '../core/blocks';
+import { BLOCKS, B, ATLAS_COLS, ATLAS_ROWS, TILE_PX, itemOf, orientBlock, yawToFacing, doorUpper, isDoorPart, isToggleable } from '../core/blocks';
+import { toggleDoor } from '../world/building';
 import type { Input } from '../core/input';
 import type { GameState } from '../core/state';
 import { audio } from '../core/audio';
@@ -34,7 +35,16 @@ export class Player {
   lookHit: RayHit | null = null;
   canEdit = true;
   onHotbarChange?: () => void;
+  /** Called after a block is placed (surface mode names bases). */
+  onPlace?: (id: number, x: number, y: number, z: number) => void;
+  onBreak?: (id: number, x: number, y: number, z: number) => void;
+  /** Jetpack drain multiplier (lower inside a base claim). */
+  jetDrain = 1;
+  onLadder = false;
   private hotbarSig = '';
+  private placeTimer = 0;
+  readonly ghost: THREE.Mesh;
+  private ghostTile = -1;
 
   constructor(
     public world: VoxelWorld,
@@ -46,6 +56,25 @@ export class Player {
     this.highlight = new THREE.LineSegments(g, applyCurvature(new THREE.LineBasicMaterial({ color: 0xffd060 })));
     this.highlight.visible = false;
     this.highlight.renderOrder = 5;
+    const gm = applyCurvature(new THREE.MeshBasicMaterial({ map: world.atlas, transparent: true, opacity: 0.45, depthWrite: false, color: 0xffe0a0 }));
+    this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1.01, 1.01, 1.01), gm);
+    this.ghost.visible = false;
+    this.ghost.renderOrder = 4;
+  }
+
+  /** Point the ghost cube's UVs at one atlas tile. */
+  private setGhostTile(t: number) {
+    if (t === this.ghostTile) return;
+    this.ghostTile = t;
+    const uv = this.ghost.geometry.getAttribute('uv') as THREE.BufferAttribute;
+    const u0 = (t % ATLAS_COLS) / ATLAS_COLS,
+      v0 = Math.floor(t / ATLAS_COLS) / ATLAS_ROWS;
+    for (let i = 0; i < uv.count; i++) {
+      const fu = i % 2,
+        fv = (i >> 1) % 2; // box face vertex order: (0,1),(1,1),(0,0),(1,0)
+      uv.setXY(i, u0 + (fu ? 1 : 0) / ATLAS_COLS, v0 + (fv ? 1 : 0) / ATLAS_ROWS);
+    }
+    uv.needsUpdate = true;
   }
 
   get eye(): THREE.Vector3 {
@@ -57,14 +86,28 @@ export class Player {
   }
 
   private collides(x: number, y: number, z: number): boolean {
+    return this.collideTop(x, y, z) !== -Infinity;
+  }
+
+  /** Highest collision top among the solid cells the body overlaps (-Infinity if free, +Infinity for no-step blocks). */
+  private collideTop(x: number, y: number, z: number): number {
     const x0 = Math.floor(x - HALF_W),
       x1 = Math.floor(x + HALF_W);
     const y0 = Math.floor(y),
       y1 = Math.floor(y + HEIGHT_P - 0.001);
     const z0 = Math.floor(z - HALF_W),
       z1 = Math.floor(z + HALF_W);
-    for (let by = y0; by <= y1; by++) for (let bz = z0; bz <= z1; bz++) for (let bx = x0; bx <= x1; bx++) if (this.world.solidAt(bx, by, bz)) return true;
-    return false;
+    let top = -Infinity;
+    for (let by = y0; by <= y1; by++)
+      for (let bz = z0; bz <= z1; bz++)
+        for (let bx = x0; bx <= x1; bx++) {
+          if (!this.world.solidAt(bx, by, bz)) continue;
+          const d = BLOCKS[this.world.getBlock(bx, by, bz)];
+          const h = d?.colH ?? 1;
+          if (by + h <= y + 0.0005) continue; // standing on top of a low block (slab)
+          top = Math.max(top, d?.noStep ? Infinity : by + h);
+        }
+    return top;
   }
 
   /** Is the given block cell overlapping the player's body? */
@@ -126,7 +169,18 @@ export class Player {
     this.vel.z += (wz - this.vel.z) * Math.min(1, accel * dt);
 
     const g = this.gravity * this.gravityScale;
-    if (this.inLiquid) {
+    const lb = this.world.getBlock(this.pos.x, this.pos.y + 0.4, this.pos.z),
+      lh = this.world.getBlock(this.pos.x, this.pos.y + 1.2, this.pos.z);
+    this.onLadder = (lb > 0 && !!BLOCKS[lb]?.climbable) || (lh > 0 && !!BLOCKS[lh]?.climbable);
+    if (this.onLadder && !this.inLiquid) {
+      // climb: W or Space up, S / Shift down, otherwise cling and slide slowly
+      const up = inp.down('Space') || inp.down('KeyW');
+      const down = inp.down('KeyS') || inp.down('ControlLeft');
+      const target = up ? 4 : down ? -4 : -0.6;
+      this.vel.y += (target - this.vel.y) * Math.min(1, 12 * dt);
+      this.vel.x *= 0.6;
+      this.vel.z *= 0.6;
+    } else if (this.inLiquid) {
       this.vel.y -= g * 0.25 * dt;
       this.vel.y *= 1 - Math.min(1, 3 * dt);
       if (inp.down('Space')) this.vel.y = Math.min(this.vel.y + 30 * dt, 4);
@@ -139,25 +193,27 @@ export class Player {
         } else if (suit.jet > 0 && this.vel.y < 6) {
           // jetpack
           this.vel.y += (g + 14) * dt * Math.sign(this.gravityScale || 1);
-          suit.jet = Math.max(0, suit.jet - dt * 0.35);
+          suit.jet = Math.max(0, suit.jet - dt * 0.35 * this.jetDrain);
         }
       }
     }
-    if (this.onGround) suit.jet = Math.min(1, suit.jet + dt * 0.5);
+    if (this.onGround || this.onLadder) suit.jet = Math.min(1, suit.jet + dt * 0.5 / Math.max(0.25, this.jetDrain));
     this.vel.y = Math.max(-60, Math.min(this.gravityScale < 0 ? 5 : 60, this.vel.y));
 
     // axis-separated movement with 1-block auto step
     const p = this.pos;
     const nx = p.x + this.vel.x * dt;
-    if (!this.collides(nx, p.y, p.z)) p.x = nx;
-    else if (this.onGround && !this.collides(nx, p.y + 1.01, p.z) && !this.collides(p.x, p.y + 1.01, p.z)) {
-      p.y += 1.01;
+    const tx = this.collideTop(nx, p.y, p.z);
+    if (tx === -Infinity) p.x = nx;
+    else if ((this.onGround || this.onLadder) && tx - p.y <= 1.01 && !this.collides(nx, tx + 0.001, p.z) && !this.collides(p.x, tx + 0.001, p.z)) {
+      p.y = tx + 0.001;
       p.x = nx;
     } else this.vel.x = 0;
     const nz = p.z + this.vel.z * dt;
-    if (!this.collides(p.x, p.y, nz)) p.z = nz;
-    else if (this.onGround && !this.collides(p.x, p.y + 1.01, nz) && !this.collides(p.x, p.y + 1.01, p.z)) {
-      p.y += 1.01;
+    const tz = this.collideTop(p.x, p.y, nz);
+    if (tz === -Infinity) p.z = nz;
+    else if ((this.onGround || this.onLadder) && tz - p.y <= 1.01 && !this.collides(p.x, tz + 0.001, nz) && !this.collides(p.x, tz + 0.001, p.z)) {
+      p.y = tz + 0.001;
       p.z = nz;
     } else this.vel.z = 0;
     const ny = p.y + this.vel.y * dt;
@@ -166,8 +222,9 @@ export class Player {
       p.y = ny;
       this.onGround = false;
     } else {
-      // snap flush against the block we hit
-      const snapped = this.vel.y < 0 ? Math.floor(ny) + 1 : Math.floor(ny + HEIGHT_P) - HEIGHT_P - 0.001;
+      // snap flush against the block we hit (slabs: their collision top)
+      const top = this.collideTop(p.x, ny, p.z);
+      const snapped = this.vel.y < 0 ? (isFinite(top) && top <= p.y + 0.0005 + 1 ? top : Math.floor(ny) + 1) : Math.floor(ny + HEIGHT_P) - HEIGHT_P - 0.001;
       if (!this.collides(p.x, snapped, p.z)) p.y = snapped;
       if (falling) this.onGround = true;
       this.vel.y = 0;
@@ -196,7 +253,15 @@ export class Player {
       if (inp.wheel) this.selected = (this.selected + inp.wheel + this.hotbar.length) % this.hotbar.length;
       this.selected = Math.min(this.selected, this.hotbar.length - 1);
     }
+    this.updateGhost(hit);
     if (!inp.locked || !this.canEdit) return;
+
+    // pick block (middle click)
+    if (hit && inp.clicked(1)) {
+      const item = itemOf(hit.block);
+      if ((this.state.inventory[item] ?? 0) > 0) this.pin(item);
+      else audio.play('error');
+    }
 
     // mining
     if (hit && inp.held(0)) {
@@ -213,7 +278,12 @@ export class Player {
         this.highlight.scale.setScalar(s);
         if (this.mineProgress >= def.hardness) {
           this.world.setBlock(hit.x, hit.y, hit.z, B.AIR);
-          const drop = def.drops ?? hit.block;
+          // doors are two blocks: take the other half with it
+          if (isDoorPart(hit.block)) {
+            for (const dy of [-1, 1]) if (isDoorPart(this.world.getBlock(hit.x, hit.y + dy, hit.z))) this.world.setBlock(hit.x, hit.y + dy, hit.z, B.AIR);
+          }
+          this.onBreak?.(hit.block, hit.x, hit.y, hit.z);
+          const drop = def.drops ?? itemOf(hit.block);
           this.state.inventory[drop] = (this.state.inventory[drop] ?? 0) + 1;
           this.state.stats.mined++;
           audio.play('pickup');
@@ -228,37 +298,98 @@ export class Player {
       this.highlight.scale.setScalar(1);
     }
 
-    // placing
-    if (hit && inp.clicked(2) && this.hotbar.length) {
-      const id = this.hotbar[this.selected];
-      const px = hit.x + hit.nx,
-        py = hit.y + hit.ny,
-        pz = hit.z + hit.nz;
-      const cur = this.world.getBlock(px, py, pz);
-      if ((cur === 0 || BLOCKS[cur]?.liquid) && !this.occupies(px, py, pz) && (this.state.inventory[id] ?? 0) > 0) {
-        if (this.world.setBlock(px, py, pz, id)) {
-          this.state.inventory[id]--;
-          if (this.state.inventory[id] <= 0) delete this.state.inventory[id];
-          this.state.stats.placed++;
-          audio.play('place');
-        }
-      }
+    // placing: click, or hold to repeat
+    this.placeTimer -= dt;
+    const shift = inp.down('ShiftLeft') || inp.down('ShiftRight');
+    if (hit && inp.clicked(2) && isToggleable(hit.block) && !shift) {
+      if (toggleDoor(this.world, hit.x, hit.y, hit.z)) audio.play('open');
+      this.placeTimer = 0.35;
+      return;
     }
+    if (hit && this.hotbar.length && (inp.clicked(2) || (inp.held(2) && this.placeTimer <= 0))) {
+      if (this.tryPlace(hit)) this.placeTimer = inp.clicked(2) ? 0.3 : 0.14;
+      else if (inp.clicked(2)) this.placeTimer = 0.3;
+    }
+  }
+
+  /** Block that would be placed against `hit` with the current selection (oriented), or 0. */
+  placement(hit: RayHit): { id: number; x: number; y: number; z: number } | null {
+    const item = this.hotbar[this.selected];
+    if (item === undefined) return null;
+    const x = hit.x + hit.nx,
+      y = hit.y + hit.ny,
+      z = hit.z + hit.nz;
+    const id = orientBlock(item, yawToFacing(this.yaw), [hit.nx, hit.ny, hit.nz]);
+    return { id, x, y, z };
+  }
+
+  private canPlaceAt(x: number, y: number, z: number, id: number): boolean {
+    const cur = this.world.getBlock(x, y, z);
+    if (!(cur === 0 || BLOCKS[cur]?.liquid)) return false;
+    return !(BLOCKS[id].solid && this.occupies(x, y, z));
+  }
+
+  private tryPlace(hit: RayHit): boolean {
+    const pl = this.placement(hit);
+    if (!pl) return false;
+    const item = this.hotbar[this.selected];
+    const { id, x, y, z } = pl;
+    if ((this.state.inventory[item] ?? 0) <= 0 || !this.canPlaceAt(x, y, z, id)) return false;
+    const upper = isDoorPart(id) ? doorUpper(id) : 0;
+    if (upper && !this.canPlaceAt(x, y + 1, z, upper)) return false;
+    if (!this.world.setBlock(x, y, z, id)) return false;
+    if (upper) this.world.setBlock(x, y + 1, z, upper);
+    this.state.inventory[item]--;
+    if (this.state.inventory[item] <= 0) delete this.state.inventory[item];
+    this.state.stats.placed++;
+    audio.play('place');
+    this.onPlace?.(id, x, y, z);
+    return true;
+  }
+
+  private updateGhost(hit: RayHit | null) {
+    const pl = hit && this.canEdit ? this.placement(hit) : null;
+    if (!pl || !this.canPlaceAt(pl.x, pl.y, pl.z, pl.id)) {
+      this.ghost.visible = false;
+      return;
+    }
+    const d = BLOCKS[pl.id];
+    this.setGhostTile(d.tileSide ?? d.tile);
+    this.ghost.visible = true;
+    const tall = isDoorPart(pl.id);
+    this.ghost.scale.set(1, tall ? 2 : 1, 1);
+    this.ghost.position.set(pl.x + 0.5, pl.y + (tall ? 1 : 0.5), pl.z + 0.5);
+  }
+
+  /** Put an item at the front of the hotbar and select it (build menu / pick block). */
+  pin(item: number) {
+    const pins = (this.state.hotbarPins ??= []);
+    const i = pins.indexOf(item);
+    if (i >= 0) pins.splice(i, 1);
+    pins.unshift(item);
+    pins.length = Math.min(pins.length, 9);
+    this.hotbarSig = '';
+    this.refreshHotbar();
+    this.selected = Math.max(0, this.hotbar.indexOf(item));
+    this.hotbarSig = '';
+    this.refreshHotbar();
   }
 
   private refreshHotbar() {
     const inv = this.state.inventory;
-    const ids = Object.keys(inv)
+    const owned = (id: number) => id < 200 && BLOCKS[id]?.placeable && inv[id] > 0;
+    const pins = (this.state.hotbarPins ?? []).filter(owned);
+    const rest = Object.keys(inv)
       .map(Number)
-      .filter((id) => id < 200 && BLOCKS[id]?.placeable && inv[id] > 0)
-      .sort((a, b) => a - b)
-      .slice(0, 9);
+      .filter((id) => owned(id) && !pins.includes(id))
+      .sort((a, b) => a - b);
+    const ids = [...pins, ...rest].slice(0, 9);
     const sig = ids.map((i) => i + ':' + inv[i]).join(',') + '|' + this.selected;
     if (sig === this.hotbarSig) return;
     const prevId = this.hotbar[this.selected];
     this.hotbar = ids;
     const keep = ids.indexOf(prevId);
-    if (keep >= 0) this.selected = keep;
+    if (keep >= 0 && this.hotbarSig !== '') this.selected = keep;
     this.selected = Math.max(0, Math.min(this.selected, ids.length - 1));
     this.hotbarSig = ids.map((i) => i + ':' + inv[i]).join(',') + '|' + this.selected;
     this.onHotbarChange?.();

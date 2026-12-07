@@ -32,13 +32,16 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
       ${CURVE_GLSL}
       attribute vec2 st;
       attribute vec3 info;
+      attribute vec4 light;
       varying vec2 vSt;
       varying vec3 vInfo;
+      varying vec4 vLight;
       varying float vDist;
       varying vec3 vNormalish;
       void main() {
         vSt = st;
         vInfo = info;
+        vLight = light;
         vec4 wp = curveWorld(modelMatrix * vec4(position, 1.0));
         vDist = length(wp.xyz - cameraPosition);
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -53,6 +56,7 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
       uniform vec3 uSunTint;
       varying vec2 vSt;
       varying vec3 vInfo;
+      varying vec4 vLight;
       varying float vDist;
       void main() {
         float tile = vInfo.x;
@@ -61,8 +65,12 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
         f = clamp(f, 0.001, 0.999);
         vec4 tex = texture2D(uAtlas, (cell + f) / vec2(${ATLAS_COLS}.0, ${ATLAS_ROWS}.0));
         if (tex.a < 0.05) discard;
-        float light = mix(0.18, 1.0, uDaylight) * vInfo.y;
-        vec3 col = tex.rgb * light * mix(vec3(1.0), uSunTint, 0.35);
+        // flood-filled light: sky (scaled by daylight) + coloured block light, squared for a punchy falloff
+        float sky = vLight.a * vLight.a;
+        vec3 blk = vLight.rgb * vLight.rgb * 1.35;
+        vec3 amb = vec3(sky * mix(0.18, 1.0, uDaylight)) * mix(vec3(1.0), uSunTint, 0.35);
+        vec3 lit = max(amb, blk) + min(amb, blk) * 0.5 + 0.025;
+        vec3 col = tex.rgb * vInfo.y * min(lit, vec3(1.35));
         if (vInfo.z > 0.5) col = tex.rgb * mix(1.0, 1.15, 1.0 - uDaylight);
         float fog = smoothstep(uFogNear, uFogFar, vDist);
         col = mix(col, uFogColor * mix(0.15, 1.0, uDaylight), fog);
