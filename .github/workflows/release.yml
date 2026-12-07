@@ -2,7 +2,8 @@ name: Release
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -29,4 +30,4 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: QuantumRiftNova.zip
-          generate_release_notes: true
+          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
