@@ -16,6 +16,13 @@ const FILES: Partial<Record<Cue, string>> = {
 };
 
 const AMBIENT: Record<string, string> = { space: 'amb_space.mp3', engine: 'amb_engine.mp3', station: 'amb_station.mp3' };
+export const RADIO_STATIONS = [
+  { id: 'wave-function-collapse', name: 'Wave Function Collapse', tracks: 9 },
+  { id: 'qvri', name: "QVRI Que'vari Radio", tracks: 4 },
+  { id: 'interdimensional', name: 'Interdimensional Radio', tracks: 7 },
+  { id: 'signal-superposition', name: 'Signal Superposition Radio', tracks: 6 },
+  { id: 'super-idol', name: 'Super-Idol Radio', tracks: 8 },
+];
 export const MUSIC_TRACKS = ['music_login31.mp3', 'music_login.mp3', 'music_login33.mp3'];
 
 // synth fallback recipes: [startFreq, endFreq, duration, wave, volume]
@@ -127,13 +134,55 @@ class AudioSys {
     a.play().catch(() => {});
   }
 
+  /** Ship radio: -1 = off, else index into RADIO_STATIONS. */
+  radio = -1;
+  private radioBag: number[] = [];
+
+  /** Cycle off -> station 1 -> ... -> off. Returns the label to show. */
+  radioNext(): string {
+    this.radio = this.radio + 1 >= RADIO_STATIONS.length ? -1 : this.radio + 1;
+    this.radioBag = [];
+    if (this.radio < 0) {
+      this.music?.pause();
+      this.music = null;
+      return 'RADIO OFF';
+    }
+    this.radioTrack();
+    return 'RADIO  ' + RADIO_STATIONS[this.radio].name.toUpperCase();
+  }
+
+  startRadio(index = 0) {
+    if (this.radio === index && this.music && !this.music.paused) return;
+    this.radio = index;
+    this.radioBag = [];
+    this.radioTrack();
+  }
+
+  private radioTrack() {
+    if (this.radio < 0 || this.muted) return;
+    const st = RADIO_STATIONS[this.radio];
+    if (!this.radioBag.length) {
+      this.radioBag = Array.from({ length: st.tracks }, (_, i) => i + 1);
+      // album stations play in order, the rest shuffle
+      if (st.id !== 'super-idol') for (let i = this.radioBag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [this.radioBag[i], this.radioBag[j]] = [this.radioBag[j], this.radioBag[i]]; }
+    }
+    const n = this.radioBag.shift()!;
+    this.music?.pause();
+    const a = new Audio(`${this.base}radio/${st.id}/${String(n).padStart(2, '0')}.mp3`);
+    a.volume = this.musicVolume;
+    a.onended = () => this.radioTrack();
+    this.music = a;
+    a.play().catch(() => {});
+  }
+
   toggleMute() {
     this.muted = !this.muted;
     if (this.master) this.master.gain.value = this.muted ? 0 : this.volume;
     if (this.muted) {
       this.music?.pause();
       for (const a of this.ambient.values()) a.pause();
-    } else this.music?.play().catch(() => {});
+    } else if (this.music) this.music.play().catch(() => {});
+    else if (this.radio >= 0) this.radioTrack();
     return this.muted;
   }
 }

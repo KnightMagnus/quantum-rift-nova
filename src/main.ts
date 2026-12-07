@@ -143,7 +143,7 @@ function startFromState() {
     if (!current) switchMode({ mode: 'surface', kind: 'body', body: 0, arrival: 'load' });
   }
   showControlsHint();
-  audio.playMusic(0);
+  audio.startRadio(0);
 }
 
 function showControlsHint() {
@@ -206,7 +206,7 @@ function help() {
       <tr><td>T / G / X</td><td>cycle target / galaxy map + warp / jettison cargo</td></tr>
       <tr><td>Climb above 150</td><td>leave a planet's atmosphere</td></tr>
       <tr><th>GENERAL</th><th></th></tr>
-      <tr><td>M</td><td>mute</td></tr>
+      <tr><td>M / N</td><td>mute / next radio station</td></tr>
       <tr><td>ESC</td><td>release mouse / close panel</td></tr>
     </table>`,
   );
@@ -236,6 +236,7 @@ function frame(now: number) {
   }
   if (input.pressed('KeyH')) help();
   if (input.pressed('KeyM')) hud.toast(audio.toggleMute() ? 'MUTED' : 'SOUND ON');
+  if (input.pressed('KeyN')) hud.toast(audio.radioNext());
   state.time += dt;
   const before = current;
   current.update(dt);

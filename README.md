@@ -56,7 +56,7 @@ npm run build    # static site in dist/
 | T / G / X | cycle target / galaxy map / jettison cargo |
 | E | land, or request docking |
 
-H shows the controls in game, M mutes, ESC releases the mouse or closes a panel.
+H shows the controls in game, M mutes, N changes radio station, ESC releases the mouse or closes a panel.
 
 ## Code
 
@@ -88,4 +88,4 @@ CI runs the type check, the unit tests, a production build and the browser smoke
 
 ## Audio
 
-Sound cues load from `public/audio/sfx/` and music from `public/audio/music/`. When a file is missing the game plays a small synthesized blip for that cue instead.
+The sound effects, ambient loops and the five radio stations come from Quantum Rift 1. Sound cues load from `public/audio/sfx/`, the radio from `public/audio/radio/<station>/`. N cycles the radio (off, then each station); M mutes everything. When a cue's file is missing the game plays a small synthesized blip instead.
