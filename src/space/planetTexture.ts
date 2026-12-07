@@ -1,3 +1,4 @@
+import { surfaceColor } from '../world/planet';
 import * as THREE from 'three';
 import { TerrainGen } from '../world/terrain';
 import { B } from '../core/blocks';
@@ -15,29 +16,7 @@ const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
 const shade = (c: RGB, f: number): RGB => [clamp(c[0] * f), clamp(c[1] * f), clamp(c[2] * f)];
 const mix = (a: RGB, b: RGB, t: number): RGB => [clamp(a[0] + (b[0] - a[0]) * t), clamp(a[1] + (b[1] - a[1]) * t), clamp(a[2] + (b[2] - a[2]) * t)];
 
-function topColor(p: PlanetParams, block: number): RGB {
-  const pal = p.palette;
-  switch (block) {
-    case B.TOP0:
-      return pal.tops[0];
-    case B.TOP1:
-      return pal.tops[1];
-    case B.TOP2:
-      return pal.tops[2];
-    case B.TOP3:
-      return pal.tops[3];
-    case B.SAND:
-      return pal.sand;
-    case B.ICE:
-      return [220, 236, 248];
-    case B.BASALT:
-      return [58, 52, 56];
-    case B.STONE:
-      return pal.stone;
-    default:
-      return pal.soil;
-  }
-}
+const topColor = (p: PlanetParams, block: number): RGB => surfaceColor(p, block);
 
 export interface BodyTextures {
   surface: THREE.CanvasTexture;
@@ -77,7 +56,9 @@ export function surfacePixels(p: PlanetParams): Uint8ClampedArray {
       const col = gen.column(((i + 0.5) / TEX_W) * W, ((j + 0.5) / TEX_H) * W);
       const biome = p.biomes[col.biome];
       let c: RGB;
-      if (col.height < p.seaLevel && p.liquid !== 'none') {
+      if (col.height < p.seaLevel && col.frozen) {
+        c = [214, 232, 246];
+      } else if (col.height < p.seaLevel && p.liquid !== 'none') {
         const depth = Math.min(1, (p.seaLevel - col.height) / 14);
         c = shade(liquid, 1.05 - depth * 0.45);
         if (p.liquid === 'lava') c = mix(c, [255, 220, 90], (1 - depth) * 0.4);

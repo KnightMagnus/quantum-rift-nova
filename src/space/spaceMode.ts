@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
 import { audio } from '../core/audio';
-import { FACTIONS, galaxy, distanceLy, type StarSystem } from '../core/universe';
+import { FACTIONS, galaxy, distanceLy, starLabel, nebulae, type StarSystem } from '../core/universe';
 import { hash32 } from '../core/rng';
 import { CHUNK } from '../world/planet';
 import { shipStats } from '../ship/blueprint';
@@ -12,20 +12,24 @@ import { SystemView } from './systemView';
 import { Particles, Bolts, Dust, WarpTunnel, segmentHits, type Bolt } from './fx';
 import { SpaceOverlay, type Blip } from './spaceHud';
 import { spawnNpc, steer, forwardOf, disposeNpc, type Npc, type NpcRole } from './npc';
-import { TG, cargoCapacity, cargoUsed, isTradeGood } from '../economy/goods';
+import { TG, cargoCapacity, cargoUsed, isTradeGood, goodName } from '../economy/goods';
+import { ORE_COLORS, mineYield } from './asteroidField';
+import type { ActiveRock } from './asteroids';
 
 // System flight. Simple pieces that combine:
 //  fuel x drive tier (thrust/boost/pulse) x proximity (pulse blocked near bodies, stations, hostiles),
 //  pirates x traders x police x reputation, and gravity wells that bend all of it.
 
 type Phase = 'fly' | 'entry' | 'dock' | 'warpin' | 'fling' | 'dead';
-type TargetRef = { kind: 'body'; index: number } | { kind: 'station'; index: number } | { kind: 'npc'; id: number };
+type TargetRef = { kind: 'body'; index: number } | { kind: 'station'; index: number } | { kind: 'npc'; id: number } | { kind: 'belt'; index: number };
 
 const PLAYER_BOLT_SPEED = 900;
 const NPC_BOLT_SPEED = 650;
 const DOCK_RANGE = 60;
 const DOCK_SPEED = 30;
 const GM_BLACKHOLE = 6e6;
+const MINE_RANGE = 260;
+const FIELD_PULSE_LOCK = 0.12; // belt density above which the pulse drive is blocked
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -67,10 +71,26 @@ export class SpaceMode implements Mode {
   private hailedShown = 0;
   private locTimer = 0;
   private lowShieldWarned = false;
+  // mining
+  private beam: THREE.LineSegments;
+  private mineTarget: ActiveRock | null = null;
+  private mineProgress = 0;
+  private mineKey = '';
+  private mineSparkT = 0;
+  private bumpCd = 0;
+  private _rocks: ActiveRock[] = [];
+  private beltShown = -1;
 
   constructor(private ctx: GameCtx) {
     this.scene.background = new THREE.Color(0x030208);
     this.scene.add(this.ship, this.bolts.group, this.particles.group, this.dust.points, this.tunnel.lines);
+    // mining beam: a few jittering segments from the nose to the rock
+    const bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * 3 * 2), 3));
+    this.beam = new THREE.LineSegments(bg, new THREE.LineBasicMaterial({ color: 0x7dffe0, transparent: true, depthWrite: false, fog: false }));
+    this.beam.frustumCulled = false;
+    this.beam.visible = false;
+    this.scene.add(this.beam);
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -81,8 +101,11 @@ export class SpaceMode implements Mode {
     const sys = ctx.system();
     if (!this.view || this.view.sys.id !== sys.id || this.view.sys.seed !== sys.seed) {
       this.view?.dispose();
-      this.view = new SystemView(sys);
+      this.view = new SystemView(sys, ctx.state.galaxySeed);
       this.scene.add(this.view.root);
+      this.scene.fog = this.view.fog;
+      (this.dust.points.material as THREE.PointsMaterial).color.setHex(this.view.dustColor);
+      this.beltShown = -1;
       this.clearNpcs();
       this.wanted = false;
     }
@@ -172,7 +195,10 @@ export class SpaceMode implements Mode {
     ctx.hud.showCross(true);
     if (!this.overlay) this.overlay = new SpaceOverlay(ctx.hud.root);
     audio.setAmbient('space');
-    if (args.from === 'warp' || args.from === 'load') ctx.hud.toast(`${sys.name.toUpperCase()} // ${sys.star === 'X' ? 'SINGULARITY' : 'CLASS ' + sys.star} // ${FACTIONS[sys.faction].name.toUpperCase()}`, 'info', 4000);
+    if (args.from === 'warp' || args.from === 'load') {
+      ctx.hud.toast(`${sys.name.toUpperCase()} // ${this.starText(sys)} // ${FACTIONS[sys.faction].name.toUpperCase()}`, 'info', 4000);
+      if (sys.nebula >= 0) ctx.hud.toast(`INSIDE THE ${nebulae(ctx.state.galaxySeed)[sys.nebula].name.toUpperCase()}`, 'info', 4000);
+    }
     if (sys.star === 'X' && args.from === 'warp') ctx.hud.toast('GRAVITY WELL DETECTED. KEEP YOUR DISTANCE.', 'warn', 5000);
   }
 
@@ -223,7 +249,14 @@ export class SpaceMode implements Mode {
   private systemEdge(sys: StarSystem): number {
     let max = sys.starRadius * 6;
     for (const b of sys.bodies) if (b.parent < 0) max = Math.max(max, b.orbitRadius + b.radius);
+    for (const b of sys.asteroidBelts) max = Math.max(max, b.kind === 'ring' ? b.radius + b.width / 2 : 0);
     return max + 1500;
+  }
+
+  private starText(sys: StarSystem): string {
+    if (sys.star === 'X') return 'SINGULARITY';
+    const n = sys.starBodies.length;
+    return (n === 3 ? 'TRINARY ' : n === 2 ? 'BINARY ' : 'CLASS ') + starLabel(sys);
   }
 
   private saveLocation() {
@@ -307,11 +340,11 @@ export class SpaceMode implements Mode {
     n.hostileToPlayer = this.wanted || (this.ctx.state.reputation[sys.faction] ?? 0) < -50;
   }
 
-  private spawnPirates() {
+  private spawnPirates(dist = 1800) {
     const sys = this.view!.sys;
     const count = 1 + Math.floor(Math.random() * (1 + sys.danger * 2));
     const dir = new THREE.Vector3(Math.random() - 0.5, (Math.random() - 0.5) * 0.3, Math.random() - 0.5).normalize();
-    const base = this.ship.position.clone().addScaledVector(dir, 1800);
+    const base = this.ship.position.clone().addScaledVector(dir, dist);
     for (let i = 0; i < count; i++) {
       const n = this.addNpc('pirate', 3);
       n.obj.position.copy(base).add(_v.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(80));
@@ -452,14 +485,18 @@ export class SpaceMode implements Mode {
         this.npcs.splice(i, 1);
       }
 
-    // spawns
-    this.pirateTimer -= dt;
+    // spawns (pirates lurk in asteroid belts)
+    this.pirateTimer -= dt * (this.view!.asteroids.densityAt(pp) > 0.05 ? 2.5 : 1);
     if (this.pirateTimer <= 0) {
       this.pirateTimer = (40 + Math.random() * 80) / (0.3 + sys.danger);
       const pirates = this.npcs.filter((n) => n.role === 'pirate').length;
       let nearStation = false;
       for (let i = 0; i < this.view!.stations.length; i++) if (this.view!.stations[i].group.position.distanceTo(pp) < 1500) nearStation = true;
-      if (this.phase === 'fly' && pirates < 1 + Math.floor(sys.danger * 3) && !nearStation && Math.random() < 0.35 + sys.danger) this.spawnPirates();
+      if (this.phase === 'fly' && pirates < 1 + Math.floor(sys.danger * 3) && !nearStation && Math.random() < 0.35 + sys.danger) {
+        const lurking = this.view!.asteroids.densityAt(pp) > 0.05;
+        this.spawnPirates(lurking ? 900 : 1800);
+        if (lurking) this.ctx.hud.toast('CONTACTS EMERGING FROM THE ROCKS', 'warn', 3000);
+      }
     }
     this.traderTimer -= dt;
     if (this.traderTimer <= 0) {
@@ -676,10 +713,27 @@ export class SpaceMode implements Mode {
       view.stationMouth(sv.index, _v, _n);
       if (sp.distanceTo(_v) <= DOCK_RANGE && speed < DOCK_SPEED) dockable = sv.index;
       // keep the ship out of the hub
-      if (d < sv.radius * 0.45) sp.add(_v2.subVectors(sp, sv.group.position).setLength(sv.radius * 0.45 - d));
+      if (d < sv.core) sp.add(_v2.subVectors(sp, sv.group.position).setLength(sv.core - d));
     }
     const starD = sp.length();
-    if (starD < view.sys.starRadius * 1.5 + speed * 0.8) canPulse = false;
+    // nearest star surface (binaries: each star burns and mass-locks on its own)
+    let starK = Infinity; // distance / radius of the closest star
+    for (let i = 0; i < view.starGroups.length; i++) {
+      const R = view.sys.starBodies[i].radius;
+      const d = sp.distanceTo(view.starGroups[i].position);
+      if (d < R * 1.5 + speed * 0.8) canPulse = false;
+      starK = Math.min(starK, d / R);
+    }
+    // asteroid belts: dense fields block the pulse drive and knock you about
+    const fieldDensity = view.asteroids.densityAt(sp);
+    if (fieldDensity > FIELD_PULSE_LOCK) {
+      canPulse = false;
+      blockReason = 'ASTEROID FIELD';
+      if (this.flight.pulsing) {
+        this.flight.stopPulse();
+        ctx.hud.toast('PULSE DROPPED: ASTEROID FIELD', 'warn', 2000);
+      }
+    }
     const hostilesNear = this.npcs.some((n) => !n.dead && n.hostileToPlayer && !n.satisfied && n.obj.position.distanceTo(sp) < 1200);
     if (hostilesNear) {
       canPulse = false;
@@ -725,8 +779,8 @@ export class SpaceMode implements Mode {
       if (flying && d < view.horizon * 1.05) this.beginFling();
     } else {
       // stars burn
-      if (flying && starD < view.sys.starRadius * 1.6) {
-        this.damagePlayer(dt * 60 * (1.6 - starD / view.sys.starRadius));
+      if (flying && starK < 1.6) {
+        this.damagePlayer(dt * 60 * (1.6 - starK));
         ctx.fx.tint = [1.4, 0.7, 0.3];
         ctx.fx.tintAmt = 0.6;
       }
@@ -768,7 +822,10 @@ export class SpaceMode implements Mode {
       if (input.pressed('KeyX')) this.jettison();
       if (dockable >= 0 && input.pressed('KeyE')) this.beginDock(dockable);
       this.fireCd -= dt;
-      if (input.held(0) && input.locked) {
+      const noGuns = this.stats.firepower <= 0;
+      const mining = input.locked && (input.held(2) || (noGuns && input.held(0)));
+      this.updateMining(dt, mining);
+      if (input.held(0) && input.locked && !mining) {
         if (this.stats.firepower <= 0) {
           if (!this.noGunsShown) ctx.hud.toast('NO LASERS FITTED. BUILD SOME AT A SHIPYARD.', 'warn');
           this.noGunsShown = true;
@@ -780,9 +837,15 @@ export class SpaceMode implements Mode {
           audio.play('laser', 0.5);
         }
       }
-    }
+    } else this.updateMining(dt, false);
 
     // ---- world sim ----
+    this.bumpCd -= dt;
+    if (flying) this.collideRocks();
+    if (this.beltShown < 0 && fieldDensity > 0.06) {
+      this.beltShown = Math.max(0, view.asteroids.beltAt(sp));
+      ctx.hud.toast(`ENTERING ${view.sys.asteroidBelts[this.beltShown].name.toUpperCase()}  ·  HOLD RMB TO MINE`, 'info', 3500);
+    } else if (this.beltShown >= 0 && fieldDensity < 0.005) this.beltShown = -1;
     if (this.phase !== 'dead' && this.stats.shield > 0) {
       this.shieldDelay -= dt;
       if (this.shieldDelay <= 0) this.shield = Math.min(this.stats.shield, this.shield + this.stats.shield * 0.12 * dt);
@@ -805,6 +868,121 @@ export class SpaceMode implements Mode {
       this.saveLocation();
     }
     this.drawHud(dockable, blockReason, hostilesNear);
+  }
+
+  private beltOreText(ores: number[]): string {
+    const names = ['STONE', 'FERROX', 'LUMITE', 'ICE', 'QUANTIUM'];
+    return ores
+      .map((w, i) => [w, i] as const)
+      .filter(([w]) => w > 0)
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, 3)
+      .map(([, i]) => names[i])
+      .join(' ');
+  }
+
+  /** Mining beam: hold to cut a rock; small rocks shatter, big ones lose chunks. */
+  private updateMining(dt: number, held: boolean) {
+    const view = this.view!;
+    if (!held || this.phase !== 'fly') {
+      this.beam.visible = false;
+      this.mineTarget = null;
+      this.mineProgress = Math.max(0, this.mineProgress - dt * 2);
+      return;
+    }
+    const fwd = _v.set(0, 0, 1).applyQuaternion(this.ship.quaternion);
+    const nose = _v2.copy(this.ship.position).addScaledVector(fwd, this.shipRadius() + 1);
+    const hit = view.asteroids.raycast(nose, fwd, MINE_RANGE);
+    const end = new THREE.Vector3();
+    if (hit) end.copy(hit.rock.pos).addScaledVector(fwd, -hit.rock.scale * 0.6);
+    else end.copy(nose).addScaledVector(fwd, MINE_RANGE * 0.6);
+    // jittery segmented beam
+    const arr = (this.beam.geometry.attributes.position as THREE.BufferAttribute).array as Float32Array;
+    const segs = 6;
+    let px = nose.x,
+      py = nose.y,
+      pz = nose.z;
+    for (let i = 1; i <= segs; i++) {
+      const k = i / segs;
+      const j = i === segs ? 0 : 1.2;
+      const nx = nose.x + (end.x - nose.x) * k + (Math.random() - 0.5) * j,
+        ny = nose.y + (end.y - nose.y) * k + (Math.random() - 0.5) * j,
+        nz = nose.z + (end.z - nose.z) * k + (Math.random() - 0.5) * j;
+      arr.set([px, py, pz, nx, ny, nz], (i - 1) * 6);
+      px = nx;
+      py = ny;
+      pz = nz;
+    }
+    this.beam.geometry.attributes.position.needsUpdate = true;
+    this.beam.visible = true;
+    (this.beam.material as THREE.LineBasicMaterial).color.setHex(hit ? (Math.random() < 0.5 ? 0x7dffe0 : 0xffffff) : 0x3a8a80);
+    if (!hit) {
+      // brief aim slips (bumps, drift) only bleed progress, they do not reset it
+      this.mineTarget = null;
+      this.mineProgress = Math.max(0, this.mineProgress - dt * 0.8);
+      return;
+    }
+    if (this.mineKey !== hit.rock.a.key) {
+      this.mineKey = hit.rock.a.key;
+      this.mineProgress = 0;
+    }
+    this.mineTarget = hit.rock;
+    const rock = hit.rock;
+    const need = 0.8 + Math.min(1.2, rock.scale * 0.03);
+    this.mineProgress += (dt * (this.stats.miningPower ?? 1)) / need;
+    this.mineSparkT -= dt;
+    const oc = ORE_COLORS[rock.a.ore] ?? [200, 200, 200];
+    const ocHex = (oc[0] << 16) | (oc[1] << 8) | oc[2];
+    if (this.mineSparkT <= 0) {
+      this.mineSparkT = 0.08;
+      this.particles.burst(end, ocHex, 5, 14, 0.4, 2);
+      audio.play('mine', 0.35, 0.8 + Math.random() * 0.4);
+    }
+    if (this.mineProgress >= 1) {
+      const st = this.ctx.state;
+      const units = mineYield(rock.scale, rock.a.ore);
+      st.inventory[rock.a.ore] = (st.inventory[rock.a.ore] ?? 0) + units;
+      st.stats.mined += units;
+      const shattered = view.asteroids.chip(rock);
+      this.particles.burst(rock.pos, ocHex, shattered ? 40 : 18, shattered ? 26 : 16, shattered ? 1.4 : 0.9, 3);
+      this.particles.burst(rock.pos, 0x8a8078, shattered ? 30 : 10, shattered ? 18 : 10, 1.8, 2);
+      audio.play('pickup', 0.8);
+      if (shattered) audio.play('explode', 0.25, 1.8);
+      this.ctx.hud.toast(`+${units} ${goodName(rock.a.ore).toUpperCase()}${shattered ? '' : '  (rock cracked)'}`, 'good', 1800);
+      this.mineProgress = 0;
+      this.mineTarget = null;
+      this.mineKey = '';
+    }
+  }
+
+  /** Bump into rocks: push out, bounce, and hurt the hull when it was fast. */
+  private collideRocks() {
+    const sp = this.ship.position;
+    const rr = this.shipRadius() * 0.8;
+    this._rocks.length = 0;
+    this.view!.asteroids.overlapping(sp, rr, this._rocks);
+    for (const rock of this._rocks) {
+      const n = _n.subVectors(sp, rock.pos);
+      const d = n.length() || 1;
+      n.divideScalar(d);
+      const pen = rock.scale * 0.85 + rr - d;
+      if (pen <= 0) continue;
+      sp.addScaledVector(n, pen);
+      const v = _v.copy(this.flight.velocity);
+      const vn = v.dot(n);
+      if (vn < 0) {
+        v.addScaledVector(n, -1.5 * vn);
+        v.multiplyScalar(0.7);
+        this.flight.setVelocity(v);
+        this.flight.throttle = Math.min(this.flight.throttle, 0.15);
+        if (-vn > 14 && this.bumpCd <= 0) {
+          this.bumpCd = 0.4;
+          this.damagePlayer((-vn - 10) * 0.5 * Math.min(2, rock.scale / 10));
+          this.particles.burst(_v2.copy(sp).addScaledVector(n, -rr), 0x9a9088, 14, 16, 0.7, 2);
+          this.ctx.hud.toast('COLLISION', 'warn', 900);
+        }
+      }
+    }
   }
 
   private limpStats(): ShipStats {
@@ -946,12 +1124,17 @@ export class SpaceMode implements Mode {
       .filter((n) => !n.dead && n.obj.position.distanceTo(sp) < Math.max(3000, this.stats.scanRange * 4))
       .sort((a, b) => a.obj.position.distanceTo(sp) - b.obj.position.distanceTo(sp))
       .map((n) => ({ kind: 'npc' as const, id: n.id }));
-    return [...ships, ...v.stations.map((s) => ({ kind: 'station' as const, index: s.index })), ...v.bodies.map((b) => ({ kind: 'body' as const, index: b.body.index }))];
+    return [
+      ...ships,
+      ...v.stations.map((s) => ({ kind: 'station' as const, index: s.index })),
+      ...v.bodies.map((b) => ({ kind: 'body' as const, index: b.body.index })),
+      ...v.sys.asteroidBelts.map((b) => ({ kind: 'belt' as const, index: b.index })),
+    ];
   }
 
   private sameTarget(a: TargetRef | null, b: TargetRef): boolean {
     if (!a || a.kind !== b.kind) return false;
-    return a.kind === 'npc' ? a.id === (b as { id: number }).id : a.index === (b as { index: number }).index;
+    return a.kind === 'npc' ? a.id === (b as { id: number }).id : (a as { index: number }).index === (b as { index: number }).index;
   }
 
   private cycleTarget() {
@@ -966,8 +1149,11 @@ export class SpaceMode implements Mode {
     const v = this.view!;
     if (t.kind === 'body') return v.bodies[t.index]?.group.position ?? null;
     if (t.kind === 'station') return v.stations[t.index]?.group.position ?? null;
+    if (t.kind === 'belt') return v.sys.asteroidBelts[t.index] ? v.asteroids.nearestPoint(t.index, this.ship.position, this.beltMark) : null;
     return this.npcById(t.id)?.obj.position ?? null;
   }
+
+  private beltMark = new THREE.Vector3();
 
   private drawHud(dockable: number, blockReason: string, hostilesNear: boolean) {
     const ctx = this.ctx;
@@ -981,11 +1167,11 @@ export class SpaceMode implements Mode {
     const cap = cargoCapacity(this.stats.cargo);
     ctx.hud.setLeft(
       [
-        `${sys.name.toUpperCase()}  ${sys.star === 'X' ? 'SINGULARITY' : 'CLASS ' + sys.star}`,
+        `${sys.name.toUpperCase()}  ${this.starText(sys)}`,
         `${FACTIONS[sys.faction].name.toUpperCase()}  DANGER ${'#'.repeat(Math.round(sys.danger * 5)).padEnd(5, '.')}${this.wanted ? '  WANTED' : ''}`,
         `SPD ${Math.round(this.flight.speed()).toString().padStart(4)} u/s   ${modeLabel}${!blockReason || mode === 'pulse' ? '' : '  [' + blockReason + ']'}`,
         `CR ${Math.floor(st.credits)}   CARGO ${cargoUsed(st.inventory)}/${cap}   WARP ${st.warpCells}`,
-        `W/S THR  SHIFT BOOST  TAB PULSE  T TARGET  G MAP  X DROP`,
+        `W/S THR  SHIFT BOOST  TAB PULSE  T TARGET  G MAP  X DROP  RMB MINE`,
       ].join('\n'),
     );
     // target panel
@@ -999,10 +1185,14 @@ export class SpaceMode implements Mode {
         const d = sp.distanceTo(p);
         if (t.kind === 'body') {
           const b = v.bodies[t.index].body;
-          right = `TARGET  ${b.name.toUpperCase()}\n${b.kind.toUpperCase()}  ${b.params.archetype.toUpperCase()}\nGRAV ${b.params.gravity}  HAZARD ${b.params.hazard.toUpperCase()}\nDIST ${fmtD(d - b.radius)}`;
+          right = `TARGET  ${b.name.toUpperCase()}\n${b.kind.toUpperCase()}  ${b.params.archetype.toUpperCase()}${b.rings ? '  RINGED' : ''}\nGRAV ${b.params.gravity}  HAZARD ${b.params.hazard.toUpperCase()}\nDIST ${fmtD(d - b.radius)}`;
         } else if (t.kind === 'station') {
           const s = sys.stations[t.index];
-          right = `TARGET  ${s.name.toUpperCase()}\nSTATION  ${s.economy.toUpperCase()}\nREP ${Math.round(st.reputation[sys.faction] ?? 0)}\nDIST ${fmtD(d)}`;
+          right = `TARGET  ${s.name.toUpperCase()}\nSTATION  ${s.economy.toUpperCase()}  ${s.archetype.toUpperCase()}\nREP ${Math.round(st.reputation[sys.faction] ?? 0)}\nDIST ${fmtD(d)}`;
+        } else if (t.kind === 'belt') {
+          const b = sys.asteroidBelts[t.index];
+          const inside = v.asteroids.beltAt(sp) === t.index;
+          right = `TARGET  ${b.name.toUpperCase()}\n${b.kind === 'ring' ? 'ASTEROID BELT' : 'ASTEROID CLUSTER'}\nORE ${this.beltOreText(b.ores)}\n${inside ? 'INSIDE' : 'DIST ' + fmtD(d)}`;
         } else {
           const n = this.npcById(t.id)!;
           right = `TARGET  ${n.name.toUpperCase()}\n${n.role.toUpperCase()}  ${FACTIONS[n.faction].name.toUpperCase()}\nHULL ${Math.round((n.hull / n.hullMax) * 100)}%  SHLD ${Math.round((n.shield / Math.max(1, n.shieldMax)) * 100)}%\n${n.hostileToPlayer && !n.satisfied ? 'HOSTILE' : 'NEUTRAL'}  DIST ${fmtD(d)}`;
@@ -1016,7 +1206,10 @@ export class SpaceMode implements Mode {
     bars.push([`FUEL ${Math.floor(st.shipFuel)}/${this.stats.fuelCap}`, st.shipFuel / Math.max(1, this.stats.fuelCap)]);
     bars.push(['BOOST', this.flight.boostMeter]);
     ctx.hud.setBars(bars);
-    if (this.phase === 'fly') {
+    if (this.phase === 'fly' && this.mineTarget) {
+      const r = this.mineTarget;
+      ctx.hud.prompt(`MINING ${goodName(r.a.ore).toUpperCase()}  ${'#'.repeat(Math.round(this.mineProgress * 10)).padEnd(10, '.')}`);
+    } else if (this.phase === 'fly') {
       if (dockable >= 0) ctx.hud.prompt(`[E] Request docking: ${sys.stations[dockable].name}`);
       else if (hostilesNear && cargoUsed(st.inventory) > 0) ctx.hud.prompt('[X] Jettison cargo');
       else {
@@ -1045,6 +1238,11 @@ export class SpaceMode implements Mode {
       const selected = this.sameTarget(t, { kind: 'station', index: sv.index });
       const label = selected || sp.distanceTo(sv.group.position) < 2500 ? sys.stations[sv.index].name : undefined;
       blips.push({ pos: sv.group.position, color: '#7dff8a', label, kind: 'station', mark: true, selected });
+    });
+    sys.asteroidBelts.forEach((b) => {
+      const selected = this.sameTarget(t, { kind: 'belt', index: b.index });
+      if (!selected) return;
+      blips.push({ pos: v.asteroids.nearestPoint(b.index, sp, new THREE.Vector3()), color: '#c8b89a', label: b.name, kind: 'body', mark: true, selected });
     });
     for (const n of this.npcs) {
       if (n.dead) continue;

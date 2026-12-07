@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { Rng, hash32 } from '../core/rng';
-import { FACTIONS, bodyPosition, stationPosition, type StarSystem, type Body } from '../core/universe';
+import { FACTIONS, bodyPosition, stationPosition, starPosition, nebulae, type StarSystem, type Body, type Rings } from '../core/universe';
 import { bodyTextures, diskTexture, glowTexture } from './planetTexture';
 import { buildStationModel, animateStation } from './stationModel';
+import { skyPixels, SKY_W, SKY_H } from './nebulaSky';
+import { AsteroidView } from './asteroids';
 
 // Everything static-ish in a star system: star (or black hole), bodies, stations, starfield.
 // Pure view: positions come from universe.ts + state.time.
@@ -19,6 +21,7 @@ export interface BodyView {
   ringR?: number; // ringworld: radius of the arc
   ringArc?: number;
   ringBand?: number;
+  rings?: THREE.Mesh;
 }
 
 export interface StationView {
@@ -26,6 +29,8 @@ export interface StationView {
   group: THREE.Group;
   spin: number;
   radius: number;
+  /** solid hub radius the ship is kept out of */
+  core: number;
 }
 
 export class SystemView {
@@ -33,27 +38,48 @@ export class SystemView {
   readonly bodies: BodyView[] = [];
   readonly stations: StationView[] = [];
   readonly starGroup = new THREE.Group();
+  /** one group per central star (starGroups[0] === starGroup) */
+  readonly starGroups: THREE.Group[] = [];
   readonly sky = new THREE.Group(); // follows the camera
   readonly light: THREE.PointLight;
+  readonly lights: THREE.PointLight[] = [];
   readonly isBlackHole: boolean;
+  readonly asteroids: AsteroidView;
+  /** nebula haze for the scene (null in open space) */
+  fog: THREE.FogExp2 | null = null;
+  /** tint for speed dust */
+  dustColor = 0xb8a890;
   horizon = 0; // event horizon radius
   private disk?: THREE.Mesh;
   private glitchFlip = 0;
 
-  constructor(readonly sys: StarSystem) {
+  constructor(
+    readonly sys: StarSystem,
+    private galaxySeedValue: number,
+  ) {
     this.isBlackHole = sys.star === 'X';
-    this.root.add(this.starGroup, this.sky);
-    this.light = new THREE.PointLight(this.isBlackHole ? 0xffb070 : new THREE.Color(sys.starColor), this.isBlackHole ? 1.6 : 2.6, 0, 0);
-    this.root.add(this.light);
+    this.root.add(this.sky);
+    const multi = sys.starBodies.length;
+    sys.starBodies.forEach((sb, i) => {
+      const grp = i === 0 ? this.starGroup : new THREE.Group();
+      this.starGroups.push(grp);
+      this.root.add(grp);
+      const l = new THREE.PointLight(this.isBlackHole ? 0xffb070 : new THREE.Color(sb.color), this.isBlackHole ? 1.6 : 2.6 / Math.sqrt(multi), 0, 0);
+      this.lights.push(l);
+      this.root.add(l);
+    });
+    this.light = this.lights[0];
     this.root.add(new THREE.AmbientLight(0x404058, this.isBlackHole ? 0.9 : 0.55));
     this.buildStar();
     this.buildSky();
     for (const b of sys.bodies) this.bodies.push(this.buildBody(b));
     sys.stations.forEach((s, i) => {
-      const g = buildStationModel(s.seed, FACTIONS[sys.faction].color);
+      const g = buildStationModel(s.seed, FACTIONS[sys.faction].color, s.archetype);
       this.root.add(g);
-      this.stations.push({ index: i, group: g, spin: 0.02 + (hash32('spin', s.seed) % 100) / 4000, radius: g.userData.radius as number });
+      this.stations.push({ index: i, group: g, spin: 0.02 + (hash32('spin', s.seed) % 100) / 4000, radius: g.userData.radius as number, core: (g.userData.core as number) ?? (g.userData.radius as number) * 0.45 });
     });
+    this.asteroids = new AsteroidView(sys);
+    this.root.add(this.asteroids.group);
   }
 
   private buildStar() {
@@ -87,14 +113,25 @@ export class SystemView {
       back.scale.setScalar(0.55);
       this.starGroup.add(back);
     } else {
-      const core = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(sys.starColor) }));
-      this.starGroup.add(core);
-      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(sys.starColor, 32), depthWrite: false, blending: THREE.AdditiveBlending }));
-      glow.scale.setScalar(R * 7);
-      this.starGroup.add(glow);
-      const corona = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(sys.starColor, 16, true), depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.6 }));
-      corona.scale.setScalar(R * 3);
-      this.starGroup.add(corona);
+      sys.starBodies.forEach((sb, i) => {
+        const grp = this.starGroups[i];
+        const R = sb.radius;
+        const core = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(sb.color) }));
+        grp.add(core);
+        const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(sb.color, 32), depthWrite: false, blending: THREE.AdditiveBlending }));
+        glow.scale.setScalar(R * 7);
+        grp.add(glow);
+        const corona = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(sb.color, 16, true), depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.6 }));
+        corona.scale.setScalar(R * 3);
+        grp.add(corona);
+      });
+      if (sys.starBodies.length > 1) {
+        // a faint shared envelope: the stars are close enough to share a glow
+        const reach = Math.max(...sys.starBodies.map((sb) => sb.orbitRadius + sb.radius));
+        const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(sys.starColor, 32), depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.35 }));
+        halo.scale.setScalar(reach * 5);
+        this.root.add(halo);
+      }
     }
   }
 
@@ -135,19 +172,39 @@ export class SystemView {
       p2.set([v.x, v.y, v.z], i * 3);
     }
     geo2.setAttribute('position', new THREE.BufferAttribute(p2, 3));
-    const big = new THREE.Points(geo2, new THREE.PointsMaterial({ size: 3, sizeAttenuation: false, color: 0xfff2d0, depthWrite: false }));
+    const big = new THREE.Points(geo2, new THREE.PointsMaterial({ size: 3, sizeAttenuation: false, color: 0xfff2d0, depthWrite: false, fog: false }));
     big.frustumCulled = false;
     this.sky.add(big);
-    // nebula smudges: big faint sprites
-    for (let i = 0; i < 5; i++) {
-      const hue = r.range(0, 1);
-      const c = new THREE.Color().setHSL(hue, 0.7, 0.4);
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('#' + c.getHexString(), 32), opacity: 0.07, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-      const v = new THREE.Vector3(r.range(-1, 1), r.range(-0.3, 0.3), r.range(-1, 1)).normalize().multiplyScalar(26000);
-      sp.position.copy(v);
-      sp.scale.setScalar(r.range(6000, 14000));
-      this.sky.add(sp);
+    // procedural nebula + galaxy band skybox
+    const info = skyPixels(this.sys, nebulae(this.galaxySeed()));
+    const c = document.createElement('canvas');
+    c.width = SKY_W;
+    c.height = SKY_H;
+    const g = c.getContext('2d')!;
+    const img = g.createImageData(SKY_W, SKY_H);
+    img.data.set(info.pixels);
+    g.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.magFilter = tex.minFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(32000, 48, 24), new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, depthWrite: false, fog: false }));
+    // three's sphere puts u = 0 at -X; mirroring x makes u = longitude from +X toward +Z, matching skyDir
+    dome.scale.x = -1;
+    dome.renderOrder = -10;
+    dome.frustumCulled = false;
+    this.sky.add(dome);
+    if (info.fog) {
+      const fc = new THREE.Color().setRGB(info.fog.color[0] / 255, info.fog.color[1] / 255, info.fog.color[2] / 255, THREE.SRGBColorSpace);
+      this.fog = new THREE.FogExp2(fc, info.fog.density);
+      const neb = nebulae(this.galaxySeed())[this.sys.nebula];
+      this.dustColor = new THREE.Color(neb.color2).lerp(new THREE.Color(0xb8a890), 0.4).getHex();
     }
+  }
+
+  /** The galaxy seed is not stored on the system; recover it from the stub cache via the seed chain. */
+  private galaxySeed(): number {
+    return this.galaxySeedValue;
   }
 
   private buildBody(b: Body): BodyView {
@@ -190,6 +247,10 @@ export class SystemView {
     const mesh = new THREE.Mesh(new THREE.SphereGeometry(b.radius, 48, 24), new THREE.MeshLambertMaterial({ map: tex.surface }));
     group.add(mesh);
     const view: BodyView = { body: b, group, mesh, spin };
+    if (b.rings) {
+      view.rings = buildRings(b.rings);
+      group.add(view.rings);
+    }
     if (tex.clouds) {
       const cl = new THREE.Mesh(new THREE.SphereGeometry(b.radius * 1.025, 40, 20), new THREE.MeshLambertMaterial({ map: tex.clouds, transparent: true, depthWrite: false }));
       group.add(cl);
@@ -239,6 +300,13 @@ export class SystemView {
       animateStation(s.group, t);
     }
     if (this.disk) this.disk.rotation.z = (t * 0.15) % TAU;
+    if (!this.isBlackHole)
+      for (let i = 0; i < this.starGroups.length; i++) {
+        starPosition(this.sys, i, t, p);
+        this.starGroups[i].position.set(p[0], p[1], p[2]);
+        this.lights[i].position.set(p[0], p[1], p[2]);
+      }
+    this.asteroids.update(t, camPos, t);
     this.sky.position.copy(camPos);
   }
 
@@ -280,10 +348,89 @@ export class SystemView {
   }
 
   dispose() {
+    this.asteroids.dispose();
     this.root.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();
     });
     this.root.removeFromParent();
   }
+}
+
+// ------------------------------------------------------------------ planetary rings
+
+const ringTexCache = new Map<number, THREE.CanvasTexture>();
+
+/** Banded ring texture: x = radial (inner -> outer), y = around. Dithered alpha gives hard pixel gaps. */
+function ringTexture(r: Rings): THREE.CanvasTexture {
+  const hit = ringTexCache.get(r.seed);
+  if (hit) return hit;
+  const W = 64,
+    H = 64;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(W, H);
+  const rng = new Rng(r.seed);
+  // radial profile: bands with density and gaps
+  const dens: number[] = [];
+  const cols: THREE.Color[] = [];
+  const nb = r.colors.length;
+  let gapAt = rng.range(0.45, 0.75);
+  const gapW = rng.range(0.03, 0.07);
+  for (let x = 0; x < W; x++) {
+    const t = x / (W - 1);
+    const bi = Math.min(nb - 1, Math.floor(t * nb + Math.sin(t * 17 + r.seed) * 0.4));
+    cols.push(new THREE.Color(r.colors[Math.max(0, bi)]));
+    let d = 0.55 + 0.45 * Math.sin(t * rng.range(20, 40) + rng.range(0, 6));
+    d *= Math.min(1, t * 6) * Math.min(1, (1 - t) * 5); // soft-ish edges
+    if (Math.abs(t - gapAt) < gapW) d *= 0.08;
+    if (rng.chance(0.08)) d *= 0.3;
+    dens.push(Math.max(0, Math.min(1, d)));
+  }
+  gapAt = 0;
+  const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4;
+      const th = (bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
+      const clump = 0.85 + 0.3 * Math.sin(y * 0.7 + x * 0.3) * Math.sin(y * 0.23);
+      const a = dens[x] * clump > th ? 255 : 0;
+      const col = cols[x];
+      const sh = 0.85 + ((x * 13 + y * 7) % 5) * 0.06;
+      img.data[o] = Math.min(255, col.r * 255 * sh);
+      img.data[o + 1] = Math.min(255, col.g * 255 * sh);
+      img.data[o + 2] = Math.min(255, col.b * 255 * sh);
+      img.data[o + 3] = a;
+    }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapT = THREE.RepeatWrapping;
+  ringTexCache.set(r.seed, tex);
+  return tex;
+}
+
+function buildRings(r: Rings): THREE.Mesh {
+  const seg = 72;
+  const geo = new THREE.RingGeometry(r.inner, r.outer, seg, 6);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i),
+      y = pos.getY(i);
+    const rad = Math.hypot(x, y);
+    uv.setXY(i, (rad - r.inner) / (r.outer - r.inner), ((i % (seg + 1)) / seg) * 6);
+  }
+  const tex = ringTexture(r);
+  // rings scatter light through: a dim self-lit copy keeps the shadowed face readable
+  const mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide, alphaTest: 0.5, emissive: 0x3a3a3a, emissiveMap: tex });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.order = 'YXZ';
+  mesh.rotation.y = r.yaw;
+  mesh.rotation.x = -Math.PI / 2 + r.tilt;
+  return mesh;
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { GameState } from '../src/core/state';
 import { ITEM } from '../src/core/state';
-import { systemDetail } from '../src/core/universe';
+import { systemDetail, BELT_ORES } from '../src/core/universe';
 import { GOODS, TG, cargoUsed } from '../src/economy/goods';
 import { buy, marketSite, quote, sell, RECOVERY_SECONDS, basePrice, type MarketSite } from '../src/economy/market';
 import { B } from '../src/core/blocks';
@@ -82,5 +82,11 @@ describe('market', () => {
     const r = buy(st, site, ITEM.WARP_CELL, 2);
     expect(r.qty).toBe(2);
     expect(st.warpCells).toBe(2);
+  });
+});
+
+describe('asteroid ores', () => {
+  it('every ore a belt can yield is a sellable good', () => {
+    for (const id of BELT_ORES) expect(GOODS.some((g) => g.id === id)).toBe(true);
   });
 });

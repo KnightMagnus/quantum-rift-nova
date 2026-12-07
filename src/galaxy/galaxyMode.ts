@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
 import { audio } from '../core/audio';
-import { FACTIONS, galaxy, distanceLy, systemDetail, type SystemStub } from '../core/universe';
+import { FACTIONS, galaxy, distanceLy, systemDetail, nebulae, starLabel, type SystemStub } from '../core/universe';
+import { Rng, hash32 } from '../core/rng';
 import { shipStats } from '../ship/blueprint';
 import { glowTexture } from '../space/planetTexture';
 import { WarpTunnel } from '../space/fx';
@@ -96,6 +97,72 @@ export class GalaxyMode implements Mode {
     const dg = new THREE.BufferGeometry();
     dg.setAttribute('position', new THREE.BufferAttribute(dust, 3));
     this.scene.add(new THREE.Points(dg, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, color: 0x3a2a50 })));
+    this.buildCore();
+    this.buildNebulae();
+    this.buildBinaries();
+  }
+
+  /** Warm bulge: a dithered glow disc in the galactic plane plus stepped sprites. */
+  private buildCore() {
+    const disc = new THREE.Mesh(
+      new THREE.CircleGeometry(170, 48),
+      new THREE.MeshBasicMaterial({ map: discTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+    );
+    disc.rotation.x = -Math.PI / 2;
+    disc.renderOrder = -2;
+    this.scene.add(disc);
+    const layers: [string, number, boolean, number][] = [
+      ['#ffc890', 50, false, 0.45],
+      ['#fff2d8', 24, true, 0.9],
+    ];
+    for (const [c, sz, hard, op] of layers) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(c, 32, hard), depthWrite: false, blending: THREE.AdditiveBlending, opacity: op }));
+      sp.scale.set(sz, sz * 0.6, 1);
+      this.scene.add(sp);
+    }
+  }
+
+  /** Each nebula: a cloud of big dithered blobs, tinted. */
+  private buildNebulae() {
+    const nebs = nebulae(this.seed);
+    const pos: number[] = [];
+    const col: number[] = [];
+    const c1 = new THREE.Color(),
+      c2 = new THREE.Color();
+    for (const n of nebs) {
+      const r = new Rng(hash32('nebula-map', this.seed, n.id));
+      c1.set(n.color);
+      c2.set(n.color2);
+      const count = Math.round(40 + n.radius * 6);
+      for (let i = 0; i < count; i++) {
+        // gaussian-ish blob, flattened toward the disc
+        const g = () => (r.next() + r.next() + r.next() - 1.5) / 1.5;
+        const x = g() * n.radius,
+          y = g() * n.radius * 0.3,
+          z = g() * n.radius;
+        pos.push(n.center[0] + x, n.center[1] + y, n.center[2] + z);
+        const t = r.next();
+        const d = Math.hypot(x, y * 2, z) / n.radius;
+        const k = Math.max(0.15, 1 - d) * 0.9;
+        col.push((c1.r + (c2.r - c1.r) * t) * k, (c1.g + (c2.g - c1.g) * t) * k, (c1.b + (c2.b - c1.b) * t) * k);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+    const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: 9, sizeAttenuation: true, map: blobTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.55 }));
+    pts.renderOrder = -1;
+    this.scene.add(pts);
+  }
+
+  /** Small twin-dot glyph beside binary / trinary systems. */
+  private buildBinaries() {
+    const ids = this.systems.filter((s) => s.stars > 1);
+    const pos = new Float32Array(ids.length * 3);
+    ids.forEach((s, i) => pos.set(s.pos, i * 3));
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 9, sizeAttenuation: false, map: binaryTexture(), transparent: true, depthWrite: false, color: 0xfff2d0 })));
   }
 
   private recolor() {
@@ -245,6 +312,7 @@ export class GalaxyMode implements Mode {
     this.legend.innerHTML = `GALAXY MAP<br/><span class="muted">drag orbit · wheel zoom · click select</span><br/>
       WARP RANGE ${range.toFixed(1)} ly · CELLS ${st.warpCells}<br/>
       <span style="color:#7dff8a">&#9675;</span> visited &nbsp; <span style="color:#5ae8ff">&#9679;</span> you are here<br/>
+      <span style="color:#fff2d0">&#8226;&#8226;</span> binary star &nbsp; <span style="color:#c03c9c">&#9619;</span> nebula<br/>
       ${this.factionTint ? facs + '<br/>' : ''}<button id="gmap-fac">[F] ${this.factionTint ? 'STAR COLOURS' : 'FACTIONS'}</button> <button id="gmap-back">[G] BACK</button>`;
     this.legend.querySelector('#gmap-fac')!.addEventListener('click', () => this.toggleFaction());
     this.legend.querySelector('#gmap-back')!.addEventListener('click', () => this.back());
@@ -267,17 +335,30 @@ export class GalaxyMode implements Mode {
     const moons = det.bodies.length - planets;
     const visited = st.visitedSystems.includes(id);
     const danger = '#'.repeat(Math.round(s.danger * 5)).padEnd(5, '.');
+    const ringed = det.bodies.filter((b) => b.rings).length;
+    const rings = det.asteroidBelts.filter((b) => b.kind === 'ring').length;
+    const fields = det.asteroidBelts.length - rings;
+    const neb = s.nebula >= 0 ? nebulae(st.galaxySeed)[s.nebula] : null;
+    const starTxt = s.star === 'X' ? 'BLACK HOLE' : s.stars === 3 ? `TRINARY ${starLabel(det)}` : s.stars === 2 ? `BINARY ${starLabel(det)}` : 'CLASS ' + s.star;
+    const arch = [...new Set(det.stations.map((x) => x.archetype))].join(', ');
     return [
-      `STAR     ${s.star === 'X' ? 'BLACK HOLE' : 'CLASS ' + s.star}`,
+      `STAR     ${s.stars > 1 ? '<span class="good">&#9679;&#9679;</span> ' : ''}${starTxt}`,
       `FACTION  <span style="color:${FACTIONS[s.faction].color}">${FACTIONS[s.faction].name}</span>`,
       `ECONOMY  ${s.economy}`,
       `DANGER   <span class="${s.danger > 0.5 ? 'bad' : ''}">${danger}</span>`,
       `ANOMALY  ${s.anomaly === 'none' ? 'None' : '<span class="good">' + ANOMALY_LABEL[s.anomaly] + '</span>'}`,
       `BODIES   ${planets} planet${planets === 1 ? '' : 's'}, ${moons} moon${moons === 1 ? '' : 's'}`,
-      `STATIONS ${det.stations.length}`,
+      ringed ? `RINGS    <span style="color:#e8d0a0">(o)</span> ${ringed} ringed world${ringed === 1 ? '' : 's'}` : `RINGS    <span class="muted">none</span>`,
+      det.asteroidBelts.length
+        ? `ROCKS    <span style="color:#c8b89a">.:.</span> ${[rings ? `${rings} belt${rings === 1 ? '' : 's'}` : '', fields ? `${fields} cluster${fields === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`
+        : `ROCKS    <span class="muted">none</span>`,
+      neb ? `NEBULA   <span style="color:${neb.color2}">${neb.name}</span>` : '',
+      `STATIONS ${det.stations.length} <span class="muted">(${arch})</span>`,
       `DISTANCE ${d.toFixed(1)} ly`,
       visited ? '<span class="good">VISITED</span>' : '<span class="muted">UNEXPLORED</span>',
-    ].join('<br/>');
+    ]
+      .filter(Boolean)
+      .join('<br/>');
   }
 
   private select(id: number) {
@@ -419,7 +500,7 @@ export class GalaxyMode implements Mode {
     const d = distanceLy(s, this.systems[st.systemId]);
     const range = shipStats(st.ship).warpRange;
     this.tip.style.display = '';
-    this.tip.textContent = `${s.name}  ${s.star === 'X' ? 'BH' : s.star}  ${d.toFixed(1)} ly${d <= range && best !== st.systemId ? '  IN RANGE' : ''}\n${FACTIONS[s.faction].name} · ${s.economy}${s.anomaly !== 'none' ? ' · ' + ANOMALY_LABEL[s.anomaly] : ''}${st.visitedSystems.includes(best) ? ' · visited' : ''}`;
+    this.tip.textContent = `${s.name}  ${s.star === 'X' ? 'BH' : s.star}${s.stars > 1 ? (s.stars === 3 ? ' TRINARY' : ' BINARY') : ''}  ${d.toFixed(1)} ly${d <= range && best !== st.systemId ? '  IN RANGE' : ''}\n${FACTIONS[s.faction].name} · ${s.economy}${s.anomaly !== 'none' ? ' · ' + ANOMALY_LABEL[s.anomaly] : ''}${s.nebula >= 0 ? ' · nebula' : ''}${st.visitedSystems.includes(best) ? ' · visited' : ''}`;
     this.tip.style.left = this.mouseX + 14 + 'px';
     this.tip.style.top = this.mouseY + 10 + 'px';
   }
@@ -441,4 +522,72 @@ function ringTexture(): THREE.CanvasTexture {
   ringTex.magFilter = ringTex.minFilter = THREE.NearestFilter;
   ringTex.generateMipmaps = false;
   return ringTex;
+}
+
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+const pixTex = (c: HTMLCanvasElement) => {
+  const t = new THREE.CanvasTexture(c);
+  t.magFilter = t.minFilter = THREE.NearestFilter;
+  t.generateMipmaps = false;
+  return t;
+};
+
+let blobTex: THREE.CanvasTexture | null = null;
+/** Dithered round blob: alpha falls off in Bayer-dithered steps (pixel-art volume puff). */
+function blobTexture(): THREE.CanvasTexture {
+  if (blobTex) return blobTex;
+  const S = 16;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(S, S);
+  for (let y = 0; y < S; y++)
+    for (let x = 0; x < S; x++) {
+      const d = Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2) / (S / 2);
+      const a = Math.max(0, 1 - d);
+      const on = a * a * 1.4 > (BAYER[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
+      const o = (y * S + x) * 4;
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = 255;
+      img.data[o + 3] = on ? 255 : 0;
+    }
+  g.putImageData(img, 0, 0);
+  return (blobTex = pixTex(c));
+}
+
+let discTex: THREE.CanvasTexture | null = null;
+/** Galactic disc glow: warm centre fading out in dithered rings. */
+function discTexture(): THREE.CanvasTexture {
+  if (discTex) return discTex;
+  // fine enough that texels stay below the pixel grid: the renderer's own dither does the stepping
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(S, S);
+  for (let y = 0; y < S; y++)
+    for (let x = 0; x < S; x++) {
+      const d = Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2) / (S / 2);
+      // smooth falloff: the post pass gamma-lifts and dithers it, so keep the tail tiny and let it fade to dots
+      const lv = Math.exp(-d * 8) * 0.9 * Math.max(0, 1 - d);
+      const o = (y * S + x) * 4;
+      img.data[o] = 255;
+      img.data[o + 1] = 150 + 90 * Math.max(0, 1 - d * 2);
+      img.data[o + 2] = 90 + 120 * Math.max(0, 1 - d * 3);
+      img.data[o + 3] = Math.min(255, Math.round(lv * 200));
+    }
+  g.putImageData(img, 0, 0);
+  return (discTex = pixTex(c));
+}
+
+let binTex: THREE.CanvasTexture | null = null;
+/** Two small dots offset from the system point (drawn over it). */
+function binaryTexture(): THREE.CanvasTexture {
+  if (binTex) return binTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 9;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#fff';
+  g.fillRect(6, 1, 2, 2);
+  g.fillRect(7, 4, 1, 1);
+  return (binTex = pixTex(c));
 }

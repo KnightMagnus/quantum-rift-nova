@@ -9,7 +9,7 @@ import { TerrainGen } from '../world/terrain';
 import type { PlanetParams } from '../world/planet';
 import type { StationParams } from '../station/stationGen';
 import { worldKeys, bodyPosition, FACTIONS } from '../core/universe';
-import { B, BLOCKS } from '../core/blocks';
+import { B, BLOCKS, FLORA_BLOCKS } from '../core/blocks';
 import { audio } from '../core/audio';
 import { hash32, hashFloat } from '../core/rng';
 import { buildShipMesh, setExhaust, shipStats, makeFauna, stationParamsFor, stationLayoutFor, type FaunaLike } from '../integration';
@@ -692,7 +692,7 @@ export class SurfaceMode implements Mode {
       return;
     }
     const def = BLOCKS[hit.block];
-    const isFlora = [B.TRUNK0, B.TRUNK1, B.CANOPY0, B.CANOPY1, B.SHROOM].includes(hit.block as never);
+    const isFlora = FLORA_BLOCKS.has(hit.block);
     if (isFlora && this.planet) {
       const sys = this.ctx.system();
       const body = sys.bodies[this.index];
@@ -718,6 +718,9 @@ export class SurfaceMode implements Mode {
     if (this.terrain && this.planet) {
       const c = this.terrain.column(x, z);
       biome = c.rift > 0.5 ? 'RIFT SCAR' : this.planet.biomes[c.biome].name.toUpperCase();
+      if (c.frozen) biome += ' (FROZEN SEA)';
+      const near = this.terrain.nearestLandmark(x, z, 140);
+      if (near) biome += `\nLANDMARK ${near.lm.name.toUpperCase()}  ${Math.round(near.dist)} m`;
     }
     const lines = [
       `${sys.name.toUpperCase()}  [${FACTIONS[sys.faction].name}]`,

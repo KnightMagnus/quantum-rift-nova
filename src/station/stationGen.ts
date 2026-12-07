@@ -1,10 +1,14 @@
 import { CHUNK, HEIGHT, type PlanetPalette } from '../world/planet';
 import { B } from '../core/blocks';
 import { Rng, hash32 } from '../core/rng';
-import type { StationInfo, StarSystem, Economy } from '../core/universe';
+import type { StationInfo, StarSystem, Economy, StationArchetype } from '../core/universe';
 
 // Procedural station interiors: a grid of room modules joined by corridors, built as a bounded voxel world.
 // The plan (which room goes where) is cheap and pure, so the layout can be queried without generating chunks.
+// The archetype (shared with the exterior model) picks the plan family:
+//   cluster: rooms grown at random · frame: a long spine corridor with side rooms · wheel: a ring of rooms
+//   round a central atrium · spire: multi-level decks joined by stairs · rock: big caverns in raw asteroid.
+// The faction picks the material scheme (wall/band/floor/trim blocks) and palette tints.
 
 export interface StationParams {
   kind: 'station';
@@ -16,6 +20,8 @@ export interface StationParams {
   grid?: number; // rooms per side
   economy?: Economy;
   name?: string;
+  archetype?: StationArchetype;
+  faction?: number;
 }
 
 export type RoomKind = 'hangar' | 'market' | 'shipyard' | 'corridor' | 'hab' | 'dome' | 'reactor' | 'playerhab';
@@ -29,6 +35,8 @@ export interface Room {
   x1: number;
   z1: number;
   h: number; // interior height above the floor
+  /** deck level: floor sits at STATION_FLOOR + y */
+  y: number;
 }
 
 export interface StationPlan {
@@ -47,7 +55,7 @@ export interface StationLayout {
   shipyards: [number, number, number][];
   /** Centre of the empty room players may build in. */
   playerHab: [number, number, number];
-  rooms: { kind: RoomKind; x0: number; z0: number; x1: number; z1: number }[];
+  rooms: { kind: RoomKind; x0: number; z0: number; x1: number; z1: number; y: number }[];
 }
 
 export const STATION_FLOOR = 10; // deck surface block y; you stand at y = 11
@@ -57,8 +65,18 @@ const PAD_HALF = 4; // 9x9 landing pad
 
 const ROOM_H: Record<RoomKind, number> = { hangar: 18, market: 9, shipyard: 12, corridor: 6, hab: 6, dome: 12, reactor: 12, playerhab: 10 };
 
-function stationPalette(seed: number): PlanetPalette {
+const FACTION_TINT: [number, number, number][] = [
+  [70, 170, 210], // Helix: cyan
+  [210, 110, 50], // Ember: orange
+  [90, 190, 80], // Verdant: green
+  [150, 120, 170], // Unclaimed: dusty violet
+];
+
+function stationPalette(seed: number, faction = 0, archetype: StationArchetype = 'cluster'): PlanetPalette {
   const r = new Rng(hash32('station-pal', seed));
+  const ft = FACTION_TINT[faction] ?? FACTION_TINT[0];
+  const tint = (k: number): [number, number, number] => [Math.round(ft[0] * k), Math.round(ft[1] * k), Math.round(ft[2] * k)];
+  const rocky = archetype === 'rock';
   const accent: [number, number, number] = r.pick([
     [255, 176, 64],
     [90, 232, 255],
@@ -67,19 +85,15 @@ function stationPalette(seed: number): PlanetPalette {
   ]);
   const grey = (v: number): [number, number, number] => [v, v + 4, v + 12];
   return {
-    sky: [6, 4, 16],
-    horizon: [18, 12, 34],
-    fog: [10, 8, 20],
+    sky: [6 + (ft[0] >> 5), 4 + (ft[1] >> 5), 16 + (ft[2] >> 5)],
+    horizon: [18 + (ft[0] >> 4), 12 + (ft[1] >> 4), 34],
+    fog: [10 + (ft[0] >> 4), 8 + (ft[1] >> 4), 20 + (ft[2] >> 4)],
     liquid: [60, 140, 200],
-    stone: grey(110),
+    stone: rocky ? [116, 104, 96] : faction === 3 ? [104, 96, 92] : grey(110),
     soil: [92, 70, 52],
     sand: [180, 160, 120],
-    tops: [
-      [70, 150, 80],
-      [90, 170, 90],
-      [60, 130, 110],
-      [110, 160, 70],
-    ],
+    // turf tiles double as faction-coloured accent panels
+    tops: faction === 2 ? [[70, 150, 80], [90, 170, 90], [60, 130, 110], [110, 160, 70]] : [tint(0.8), tint(1), tint(0.65), tint(1.15)],
     trunks: [
       [90, 70, 50],
       [140, 120, 90],
@@ -98,18 +112,47 @@ function stationPalette(seed: number): PlanetPalette {
 
 export function stationParams(info: StationInfo, sys: StarSystem): StationParams {
   const r = new Rng(hash32('station-size', info.seed));
-  const grid = r.int(4, 5);
+  const archetype: StationArchetype = info.archetype ?? 'cluster';
+  const grid = archetype === 'wheel' ? 5 : archetype === 'frame' ? r.int(5, 6) : r.int(4, 5);
   const blocks = grid * CELL + MARGIN * 2;
   return {
     kind: 'station',
     seed: info.seed,
     sizeChunks: Math.ceil(blocks / CHUNK),
-    palette: stationPalette(info.seed ^ sys.seed),
+    palette: stationPalette(info.seed ^ sys.seed, sys.faction, archetype),
     gravity: 22,
     grid,
     economy: info.economy,
     name: info.name,
+    archetype,
+    faction: sys.faction,
   };
+}
+
+/** Block scheme for walls, bands, floors and ceilings. */
+export interface StationScheme {
+  wall: number;
+  band: number; // a stripe at eye height
+  floor: number;
+  floorAlt: number; // checker / strip accents in the floor
+  ceil: number;
+  trim: number; // skirting
+  lampEvery: number;
+}
+
+export function stationScheme(p: StationParams): StationScheme {
+  const f = p.faction ?? 0;
+  if (p.archetype === 'rock') return { wall: B.STONE, band: B.LUMITE, floor: B.FLOOR, floorAlt: B.BASALT, ceil: B.BASALT, trim: B.TRIM, lampEvery: 5 };
+  switch (f) {
+    case 1:
+      return { wall: B.HULL, band: B.TRIM, floor: B.BASALT, floorAlt: B.FLOOR, ceil: B.HULL, trim: B.TRIM, lampEvery: 4 };
+    case 2:
+      return { wall: B.PANEL, band: B.TOP1, floor: B.FLOOR, floorAlt: B.TOP0, ceil: B.GLASS, trim: B.TOP2, lampEvery: 5 };
+    case 3:
+      return { wall: B.HULL, band: B.STONE, floor: B.FLOOR, floorAlt: B.BASALT, ceil: B.BASALT, trim: B.TRIM, lampEvery: 6 };
+    default:
+      return { wall: B.PANEL, band: B.TOP1, floor: B.FLOOR, floorAlt: B.TOP0, ceil: B.HULL, trim: B.TRIM, lampEvery: 4 };
+  }
 }
 
 function gridOf(p: StationParams): number {
@@ -117,36 +160,37 @@ function gridOf(p: StationParams): number {
   return Math.max(2, Math.floor((p.sizeChunks * CHUNK - MARGIN * 2) / CELL));
 }
 
-const planCache = new Map<string, StationPlan>();
 
-/** Room grid for a station. Pure and deterministic from the seed. */
-export function stationPlan(p: StationParams): StationPlan {
-  const grid = gridOf(p);
-  const key = `${p.seed}:${grid}`;
-  const hit = planCache.get(key);
-  if (hit) return hit;
-  const r = new Rng(hash32('station-plan', p.seed));
-  const used = new Map<number, number>(); // cell -> room index
+
+interface Growth {
+  cells: [number, number][];
+  links: [number, number][];
+  forced: Map<number, RoomKind>;
+}
+
+const DIRS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+
+/** Random growth from the hangar (cluster / rock / spire). */
+function growRandom(r: Rng, grid: number): Growth {
+  const used = new Map<number, number>();
   const cells: [number, number][] = [];
   const links: [number, number][] = [];
   const cid = (x: number, z: number) => z * grid + x;
-  // hangar on the -x edge so its door opens to space
   const hz = r.int(1, grid - 2);
   cells.push([0, hz]);
   used.set(cid(0, hz), 0);
   const target = Math.min(grid * grid, Math.max(8, Math.round(grid * grid * r.range(0.6, 0.85))));
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
   let guard = 0;
   while (cells.length < target && guard++ < 2000) {
     // grow from a random existing room (bias toward recent ones for long wings)
     const from = r.chance(0.5) ? cells.length - 1 - Math.floor(r.next() * Math.min(3, cells.length)) : Math.floor(r.next() * cells.length);
     const [fx, fz] = cells[from];
-    const [dx, dz] = r.pick(dirs);
+    const [dx, dz] = r.pick(DIRS);
     const nx = fx + dx,
       nz = fz + dz;
     if (nx < 0 || nz < 0 || nx >= grid || nz >= grid || used.has(cid(nx, nz))) continue;
@@ -155,42 +199,183 @@ export function stationPlan(p: StationParams): StationPlan {
     links.push([from, cells.length]);
     cells.push([nx, nz]);
   }
-  // a few loops so it isn't a pure tree
+  addLoops(r, grid, cells, links, used, 0.3);
+  return { cells, links, forced: new Map() };
+}
+
+function addLoops(r: Rng, grid: number, cells: [number, number][], links: [number, number][], used: Map<number, number>, p: number) {
+  const cid = (x: number, z: number) => z * grid + x;
   for (let i = 1; i < cells.length; i++) {
     const [x, z] = cells[i];
     for (const [dx, dz] of [
       [1, 0],
       [0, 1],
     ]) {
+      if (x + dx >= grid || z + dz >= grid) continue;
       const j = used.get(cid(x + dx, z + dz));
-      if (j === undefined || j === 0 || x + dx >= grid || z + dz >= grid) continue;
+      if (j === undefined || j === 0) continue;
       if (links.some(([a, b]) => (a === i && b === j) || (a === j && b === i))) continue;
-      if (r.chance(0.3)) links.push([i, j]);
+      if (r.chance(p)) links.push([i, j]);
     }
   }
+}
+
+/** A long spine corridor from the hangar with rooms budding off both sides (frame). */
+function growSpine(r: Rng, grid: number): Growth {
+  const cells: [number, number][] = [];
+  const links: [number, number][] = [];
+  const forced = new Map<number, RoomKind>();
+  const used = new Map<number, number>();
+  const cid = (x: number, z: number) => z * grid + x;
+  const hz = Math.floor(grid / 2);
+  const add = (x: number, z: number, from: number) => {
+    used.set(cid(x, z), cells.length);
+    cells.push([x, z]);
+    if (from >= 0) links.push([from, cells.length - 1]);
+    return cells.length - 1;
+  };
+  let prev = add(0, hz, -1);
+  const spine: number[] = [];
+  for (let x = 1; x < grid; x++) {
+    prev = add(x, hz, prev);
+    spine.push(prev);
+  }
+  for (const si of spine) {
+    const [x] = cells[si];
+    for (const side of [-1, 1]) {
+      if (!r.chance(0.7)) continue;
+      let from = si;
+      for (let d = 1; d <= 2; d++) {
+        const z = hz + side * d;
+        if (z < 0 || z >= grid || used.has(cid(x, z))) break;
+        from = add(x, z, from);
+        if (!r.chance(0.4)) break;
+      }
+    }
+  }
+  // spine cells (bar the first, which becomes the market) are corridors
+  for (const si of spine.slice(1)) forced.set(si, 'corridor');
+  addLoops(r, grid, cells, links, used, 0.15);
+  return { cells, links, forced };
+}
+
+/** A loop of rooms round a domed atrium, with pods budding outward (wheel). Needs grid >= 5. */
+function growRing(r: Rng, grid: number): Growth {
+  const cells: [number, number][] = [];
+  const links: [number, number][] = [];
+  const forced = new Map<number, RoomKind>();
+  const used = new Map<number, number>();
+  const cid = (x: number, z: number) => z * grid + x;
+  const mid = Math.floor(grid / 2);
+  const add = (x: number, z: number) => {
+    used.set(cid(x, z), cells.length);
+    cells.push([x, z]);
+    return cells.length - 1;
+  };
+  add(0, mid); // hangar
+  // ring = the 8 cells around (mid, mid), walked in order starting beside the hangar
+  const loop: [number, number][] = [
+    [mid - 1, mid],
+    [mid - 1, mid - 1],
+    [mid, mid - 1],
+    [mid + 1, mid - 1],
+    [mid + 1, mid],
+    [mid + 1, mid + 1],
+    [mid, mid + 1],
+    [mid - 1, mid + 1],
+  ];
+  const ring = loop.map(([x, z]) => add(x, z));
+  links.push([0, ring[0]]);
+  for (let i = 0; i < ring.length; i++) links.push([ring[i], ring[(i + 1) % ring.length]]);
+  const atrium = add(mid, mid);
+  forced.set(atrium, 'dome');
+  for (const k of [2, 4, 6]) links.push([ring[k], atrium]);
+  // pods on the outer rim
+  for (const ri of ring) {
+    const [x, z] = cells[ri];
+    for (const [dx, dz] of DIRS) {
+      const nx = x + dx,
+        nz = z + dz;
+      if (nx <= 0 || nz < 0 || nx >= grid || nz >= grid || used.has(cid(nx, nz))) continue;
+      if (Math.abs(nx - mid) <= 1 && Math.abs(nz - mid) <= 1) continue;
+      if (!r.chance(0.3)) continue;
+      links.push([ri, add(nx, nz)]);
+    }
+  }
+  return { cells, links, forced };
+}
+
+const planCache = new Map<string, StationPlan>();
+
+/** Room grid for a station. Pure and deterministic from the seed. */
+export function stationPlan(p: StationParams): StationPlan {
+  const grid = gridOf(p);
+  const arch = p.archetype ?? 'cluster';
+  const key = `${p.seed}:${grid}:${arch}`;
+  const hit = planCache.get(key);
+  if (hit) return hit;
+  const r = new Rng(hash32('station-plan', p.seed));
+  const { cells, links, forced } = arch === 'frame' ? growSpine(r, grid) : arch === 'wheel' ? growRing(r, grid) : growRandom(r, grid);
   // assign room kinds: market next to the hangar, then the rest in shuffled order
   const kinds: RoomKind[] = cells.map(() => 'hab');
   kinds[0] = 'hangar';
-  const order = cells.map((_, i) => i).slice(1);
   const marketIdx = links.find(([a]) => a === 0)?.[1] ?? 1;
   kinds[marketIdx] = 'market';
-  const rest = r.shuffle(order.filter((i) => i !== marketIdx));
-  const want: RoomKind[] = ['shipyard', 'playerhab', 'reactor', 'dome'];
+  for (const [i, k] of forced) if (i !== 0 && i !== marketIdx) kinds[i] = k;
+  const free = cells.map((_, i) => i).filter((i) => i !== 0 && i !== marketIdx && !forced.has(i));
+  const rest = r.shuffle(free);
+  const want: RoomKind[] = ['shipyard', 'playerhab', 'reactor', 'dome'].filter((k) => ![...forced.values()].includes(k as RoomKind)) as RoomKind[];
   // domes prefer edge cells (nicer view)
   for (const k of want) {
+    if (!rest.length) break;
     let pick = rest.findIndex((i) => k !== 'dome' || cells[i][0] === grid - 1 || cells[i][1] === 0 || cells[i][1] === grid - 1);
     if (pick < 0) pick = 0;
-    if (!rest.length) break;
     kinds[rest[pick]] = k;
     rest.splice(pick, 1);
   }
+  // a station always needs a shipyard room and a player hab: steal corridors if we ran out of free cells
+  for (const k of ['shipyard', 'playerhab'] as RoomKind[]) {
+    if (kinds.includes(k)) continue;
+    const i = kinds.findIndex((kk, idx) => idx > 0 && idx !== marketIdx && (kk === 'corridor' || kk === 'hab'));
+    if (i > 0) kinds[i] = k;
+  }
   for (const i of rest) kinds[i] = r.chance(0.4) ? 'corridor' : 'hab';
+  // deck levels (spire: multi-level). The hangar, market and anything joined to them stay on deck 0.
+  const levels = cells.map(() => 0);
+  if (arch === 'spire') {
+    const ground = new Set<number>([0, marketIdx]);
+    for (const [a, b] of links) {
+      if (a === 0 || a === marketIdx) ground.add(b);
+      if (b === 0 || b === marketIdx) ground.add(a);
+    }
+    for (let i = 0; i < cells.length; i++) if (!ground.has(i) && r.chance(0.6)) levels[i] = r.pick([5, 5, 10]);
+    // stairs climb at most one deck (5 blocks) per corridor
+    let changed = true;
+    let guard = 0;
+    while (changed && guard++ < 20) {
+      changed = false;
+      for (const [a, b] of links)
+        if (Math.abs(levels[a] - levels[b]) > 5) {
+          const hi = levels[a] > levels[b] ? a : b;
+          if (ground.has(hi)) continue;
+          levels[hi] -= 5;
+          changed = true;
+        }
+    }
+  }
+  const big = arch === 'rock';
   const rooms: Room[] = cells.map(([gx, gz], i) => {
     const kind = kinds[i];
     const ox = MARGIN + gx * CELL,
       oz = MARGIN + gz * CELL;
-    const inset = kind === 'corridor' ? 7 : kind === 'hab' ? 3 : 1;
-    return { gx, gz, kind, x0: ox + inset, z0: oz + inset, x1: ox + CELL - 1 - inset, z1: oz + CELL - 1 - inset, h: ROOM_H[kind] };
+    // varied room sizes: habs and corridors shrink or grow per room
+    let inset = kind === 'corridor' ? (arch === 'frame' ? 8 : 7) : kind === 'hab' ? r.int(1, 5) : 1;
+    if (big && kind !== 'hangar' && kind !== 'market') inset = Math.max(0, inset - 2);
+    if (kind === 'hangar' || kind === 'market' || kind === 'shipyard') inset = 1;
+    let h = ROOM_H[kind];
+    if (big) h += kind === 'corridor' ? 2 : 3;
+    if (arch === 'spire') h = Math.max(h, 11);
+    return { gx, gz, kind, x0: ox + inset, z0: oz + inset, x1: ox + CELL - 1 - inset, z1: oz + CELL - 1 - inset, h, y: levels[i] };
   });
   const plan = { grid, rooms, links, hangar: 0 };
   planCache.set(key, plan);
@@ -212,9 +397,9 @@ export function stationLayout(p: StationParams): StationLayout {
   for (const rm of plan.rooms) {
     if (rm.kind === 'market') {
       const cz = roomCz(rm);
-      for (let k = -1; k <= 1; k++) terminals.push([roomCx(rm) + k * 4, F + 1, cz]);
+      for (let k = -1; k <= 1; k++) terminals.push([roomCx(rm) + k * 4, F + 1 + rm.y, cz]);
     }
-    if (rm.kind === 'shipyard') shipyards.push([rm.x0 + 3, F + 1, rm.z0 + 2]);
+    if (rm.kind === 'shipyard') shipyards.push([rm.x0 + 3, F + 1 + rm.y, rm.z0 + 2]);
   }
   // hangar terminals: one trade, one shipyard console against the back wall
   terminals.push([hangar.x1 - 1, F + 1, hz - 3]);
@@ -226,8 +411,8 @@ export function stationLayout(p: StationParams): StationLayout {
     padFacing: -Math.PI / 2, // nose toward -x, out of the door
     terminals,
     shipyards,
-    playerHab: [roomCx(ph) + 0.5, F + 1, roomCz(ph) + 0.5],
-    rooms: plan.rooms.map(({ kind, x0, z0, x1, z1 }) => ({ kind, x0, z0, x1, z1 })),
+    playerHab: [roomCx(ph) + 0.5, F + 1 + ph.y, roomCz(ph) + 0.5],
+    rooms: plan.rooms.map(({ kind, x0, z0, x1, z1, y }) => ({ kind, x0, z0, x1, z1, y })),
   };
 }
 
@@ -266,80 +451,91 @@ export class StationGen {
     };
     const plan = stationPlan(this.p);
     const r = new Rng(hash32('station-build', this.p.seed));
+    const S = stationScheme(this.p);
+    const arch = this.p.archetype ?? 'cluster';
 
-    // shell box for a room: hull floor slab, panel walls with trim bands, hull ceiling with lamp strips
+    // shell box for a room: hull floor slab, walls with a skirting + eye-level band, ceiling with lamp strips
     const shell = (rm: Room) => {
       const { x0, z0, x1, z1, h } = rm;
-      const top = F + h + 1;
-      fill(x0, F - 2, z0, x1, F - 1, z1, B.HULL);
-      fill(x0, F, z0, x1, F, z1, B.FLOOR);
-      for (let y = F + 1; y < top; y++)
+      const F0 = F + rm.y;
+      const top = F0 + h + 1;
+      fill(x0, F0 - 2, z0, x1, F0 - 1, z1, B.HULL);
+      fill(x0, F0, z0, x1, F0, z1, S.floor);
+      // floor accents: a border strip (or a checker in big rooms)
+      const checker = rm.kind === 'dome' || rm.kind === 'market';
+      for (let z = z0 + 1; z < z1; z++)
+        for (let x = x0 + 1; x < x1; x++) {
+          const edge = x === x0 + 1 || x === x1 - 1 || z === z0 + 1 || z === z1 - 1;
+          if (checker ? (x >> 2) % 2 === (z >> 2) % 2 && !edge : edge) set(x, F0, z, S.floorAlt);
+        }
+      const wallAt = (y: number, along: number) => (y === F0 + 1 ? S.trim : y === F0 + 3 && (S.band !== B.GLASS || along % 3 === 0) ? S.band : S.wall);
+      for (let y = F0 + 1; y < top; y++)
         for (let x = x0; x <= x1; x++)
-          for (const z of [z0, z1]) set(x, y, z, y === F + 1 ? B.TRIM : B.PANEL);
-      for (let y = F + 1; y < top; y++)
+          for (const z of [z0, z1]) set(x, y, z, wallAt(y, x));
+      for (let y = F0 + 1; y < top; y++)
         for (let z = z0; z <= z1; z++)
-          for (const x of [x0, x1]) set(x, y, z, y === F + 1 ? B.TRIM : B.PANEL);
-      fill(x0, top, z0, x1, top, z1, B.HULL);
+          for (const x of [x0, x1]) set(x, y, z, wallAt(y, z));
+      fill(x0, top, z0, x1, top, z1, S.ceil === B.GLASS && rm.kind !== 'hangar' && rm.kind !== 'reactor' ? B.HULL : S.ceil);
+      // glass-roof schemes: a skylight panel in the middle of habitable rooms
+      if (S.ceil === B.GLASS && (rm.kind === 'hab' || rm.kind === 'corridor' || rm.kind === 'playerhab')) fill(x0 + 3, top, z0 + 3, x1 - 3, top, z1 - 3, B.GLASS);
       // lamp strips in the ceiling
-      for (let x = x0 + 2; x < x1 - 1; x += 4) for (let z = z0 + 2; z < z1 - 1; z += 4) set(x, top, z, B.LAMP);
+      for (let x = x0 + 2; x < x1 - 1; x += S.lampEvery) for (let z = z0 + 2; z < z1 - 1; z += S.lampEvery) set(x, top, z, B.LAMP);
       // hull frame ribs outside the walls give the exterior some chunk
       for (let x = x0; x <= x1; x += 6) {
-        for (let y = F - 2; y <= top; y++) {
+        for (let y = F0 - 2; y <= top; y++) {
           if (get(x, y, z0 - 1) === 0) set(x, y, z0 - 1, B.HULL);
           if (get(x, y, z1 + 1) === 0) set(x, y, z1 + 1, B.HULL);
         }
       }
+      // raised decks stand on pillars
+      if (rm.y > 0)
+        for (const [px, pz] of [
+          [x0 + 2, z0 + 2],
+          [x1 - 2, z0 + 2],
+          [x0 + 2, z1 - 2],
+          [x1 - 2, z1 - 2],
+        ])
+          for (let y = F - 2; y < F0 - 2; y++) if (get(px, y, pz) === 0) set(px, y, pz, B.HULL);
     };
 
     for (const rm of plan.rooms) shell(rm);
 
-    // corridors between linked rooms: 5 wide, 5 tall, punched through both walls
-    for (const [ai, bi] of plan.links) {
-      const a = plan.rooms[ai],
-        b = plan.rooms[bi];
+    // corridors between linked rooms: 5 wide, 5 tall, punched through both walls, on the higher room's deck
+    const corridor = (a: Room, b: Room) => {
+      const fl = F + Math.max(a.y, b.y);
       const horiz = a.gz === b.gz; // joined along x
-      if (horiz) {
-        const [L, R] = a.gx < b.gx ? [a, b] : [b, a];
-        const cz = MARGIN + L.gz * CELL + Math.floor(CELL / 2);
-        const xs = L.x1,
-          xe = R.x0;
-        for (let x = xs; x <= xe; x++) {
-          const inside = x === xs || x === xe;
-          for (let z = cz - 3; z <= cz + 3; z++) {
-            const wall = z === cz - 3 || z === cz + 3;
-            if (!inside) {
-              fill(x, F - 2, z, x, F - 1, z, B.HULL);
-              set(x, F, z, wall ? B.HULL : B.FLOOR);
-              for (let y = F + 1; y <= F + 5; y++) set(x, y, z, wall ? (y === F + 3 && x % 3 === 0 ? B.GLASS : B.PANEL) : B.AIR);
-              set(x, F + 6, z, x % 4 === 0 && !wall ? B.LAMP : B.HULL);
-            } else if (!wall) for (let y = F + 1; y <= F + 5; y++) set(x, y, z, B.AIR);
-          }
-        }
-      } else {
-        const [L, R] = a.gz < b.gz ? [a, b] : [b, a];
-        const cx = MARGIN + L.gx * CELL + Math.floor(CELL / 2);
-        const zs = L.z1,
-          ze = R.z0;
-        for (let z = zs; z <= ze; z++) {
-          const inside = z === zs || z === ze;
-          for (let x = cx - 3; x <= cx + 3; x++) {
-            const wall = x === cx - 3 || x === cx + 3;
-            if (!inside) {
-              fill(x, F - 2, z, x, F - 1, z, B.HULL);
-              set(x, F, z, wall ? B.HULL : B.FLOOR);
-              for (let y = F + 1; y <= F + 5; y++) set(x, y, z, wall ? (y === F + 3 && z % 3 === 0 ? B.GLASS : B.PANEL) : B.AIR);
-              set(x, F + 6, z, z % 4 === 0 && !wall ? B.LAMP : B.HULL);
-            } else if (!wall) for (let y = F + 1; y <= F + 5; y++) set(x, y, z, B.AIR);
+      const [L, R] = horiz ? (a.gx < b.gx ? [a, b] : [b, a]) : a.gz < b.gz ? [a, b] : [b, a];
+      const c = horiz ? MARGIN + L.gz * CELL + Math.floor(CELL / 2) : MARGIN + L.gx * CELL + Math.floor(CELL / 2);
+      const s0 = horiz ? L.x1 : L.z1,
+        s1 = horiz ? R.x0 : R.z0;
+      // (u = along the corridor, w = across) -> world
+      const put = (u: number, y: number, w: number, blk: number) => (horiz ? set(u, y, w, blk) : set(w, y, u, blk));
+      for (let u = s0; u <= s1; u++) {
+        const inside = u === s0 || u === s1;
+        for (let w = c - 3; w <= c + 3; w++) {
+          const wall = w === c - 3 || w === c + 3;
+          if (!inside) {
+            for (let y = F - 2; y < fl; y++) put(u, y, w, y >= fl - 2 ? B.HULL : 0);
+            put(u, fl, w, wall ? B.HULL : S.floor);
+            for (let y = fl + 1; y <= fl + 5; y++) put(u, y, w, wall ? (y === fl + 3 && u % 3 === 0 ? B.GLASS : y === fl + 1 ? S.trim : S.wall) : B.AIR);
+            put(u, fl + 6, w, u % 4 === 0 && !wall ? B.LAMP : B.HULL);
+          } else if (!wall) {
+            // the doorway: the wall below the corridor deck stays solid (stairs climb up to it)
+            for (let y = F + 1; y <= fl; y++) if (y < fl) put(u, y, w, S.wall);
+            put(u, fl, w, S.floor);
+            for (let y = fl + 1; y <= fl + 5; y++) put(u, y, w, B.AIR);
           }
         }
       }
-    }
+    };
+    for (const [ai, bi] of plan.links) corridor(plan.rooms[ai], plan.rooms[bi]);
 
     // room interiors
     const layout = stationLayout(this.p);
     for (const rm of plan.rooms) {
       const cx = roomCx(rm),
         cz = roomCz(rm);
+      const F = STATION_FLOOR + rm.y; // this room's deck
       const top = F + rm.h + 1;
       switch (rm.kind) {
         case 'hangar': {
@@ -514,20 +710,33 @@ export class StationGen {
         }
       }
     }
-    // re-open every doorway (room props must never block a corridor), two blocks deep into each room
+    // re-open every doorway (room props must never block a corridor), two blocks deep into each room;
+    // a room below the corridor deck gets a flight of 1-block stairs climbing up to the door
     for (const [ai, bi] of plan.links) {
       const a = plan.rooms[ai],
         b = plan.rooms[bi];
-      if (a.gz === b.gz) {
-        const [L, R] = a.gx < b.gx ? [a, b] : [b, a];
-        const cz = MARGIN + L.gz * CELL + Math.floor(CELL / 2);
-        fill(L.x1 - 2, F + 1, cz - 2, L.x1, F + 5, cz + 2, B.AIR);
-        fill(R.x0, F + 1, cz - 2, R.x0 + 2, F + 5, cz + 2, B.AIR);
-      } else {
-        const [L, R] = a.gz < b.gz ? [a, b] : [b, a];
-        const cx = MARGIN + L.gx * CELL + Math.floor(CELL / 2);
-        fill(cx - 2, F + 1, L.z1 - 2, cx + 2, F + 5, L.z1, B.AIR);
-        fill(cx - 2, F + 1, R.z0, cx + 2, F + 5, R.z0 + 2, B.AIR);
+      const fl = Math.max(a.y, b.y);
+      const horiz = a.gz === b.gz;
+      const [L, R] = horiz ? (a.gx < b.gx ? [a, b] : [b, a]) : a.gz < b.gz ? [a, b] : [b, a];
+      const c = horiz ? MARGIN + L.gz * CELL + Math.floor(CELL / 2) : MARGIN + L.gx * CELL + Math.floor(CELL / 2);
+      const put = (u: number, y: number, w: number, blk: number) => (horiz ? set(u, y, w, blk) : set(w, y, u, blk));
+      // side: room, wall coordinate, direction pointing into the room
+      for (const [rm, wallU, dir] of [
+        [L, horiz ? L.x1 : L.z1, -1],
+        [R, horiz ? R.x0 : R.z0, 1],
+      ] as [Room, number, number][]) {
+        const D = fl - rm.y;
+        const base = F + rm.y;
+        const depth = Math.max(2, D);
+        for (let k = 0; k <= depth; k++) {
+          const u = wallU + dir * k;
+          for (let w = c - 2; w <= c + 2; w++) {
+            // step k (1..D) tops out at base + D - k + 1; k = 0 is the wall/door sill
+            const stepTop = k === 0 ? base + D : k <= D ? base + D - k + 1 : base;
+            if (k > 0 && k <= D) for (let y = base + 1; y <= stepTop; y++) put(u, y, w, y === stepTop ? (w === c - 2 || w === c + 2 ? S.trim : S.floor) : B.HULL);
+            for (let y = stepTop + 1; y <= stepTop + 5; y++) put(u, y, w, B.AIR);
+          }
+        }
       }
     }
     // the hangar's own consoles (placed last so nothing overwrites them)
@@ -535,6 +744,22 @@ export class StationGen {
     for (const s of layout.shipyards) set(s[0], s[1], s[2], B.SHIPYARD);
     // clear headroom above the spawn and pad (crates must not land there)
     for (const pt of [layout.spawn, layout.pad]) for (let y = F + 1; y <= F + 3; y++) set(Math.floor(pt[0]), y, Math.floor(pt[2]), B.AIR);
+    if (arch === 'rock') this.rockify(vox, W);
     return vox;
+  }
+
+  /** Hollowed-asteroid look: hull and panels become raw rock with ore veins; windows become lumite crystal. */
+  private rockify(vox: Uint8Array, W: number) {
+    const seed = this.p.seed;
+    for (let i = 0; i < vox.length; i++) {
+      const b = vox[i];
+      if (b !== B.HULL && b !== B.PANEL && b !== B.GLASS) continue;
+      const x = i % W,
+        z = Math.floor(i / W) % W,
+        y = Math.floor(i / (W * W));
+      const h = hash32('rockify', seed, x >> 1, y >> 1, z >> 1) % 100;
+      if (b === B.GLASS) vox[i] = h < 50 ? B.LUMITE : B.BASALT;
+      else vox[i] = h < 6 ? B.FERROX : h < 8 ? B.LUMITE : h < 45 ? B.BASALT : B.STONE;
+    }
   }
 }

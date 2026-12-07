@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ShipBlock, ShipBlueprint, ShipPartId } from './types';
-import { PARTS, PART_ORDER, PAINTS, blockDir, bounds, dirVector } from './blueprint';
+import { PARTS, PART_ORDER, PAINTS, blockDir, blockShape, bounds, dirVector } from './blueprint';
+import { defaultRot, hasFullFace, shapeFaces } from './shapes';
 import { applyCurvature } from '../world/voxelMaterial';
 
 // Procedural voxel ship meshes. One atlas of 16x16 pixel tiles (two per part: side + feature face),
@@ -9,7 +10,7 @@ import { applyCurvature } from '../world/voxelMaterial';
 
 const TILE = 16;
 const COLS = 8;
-const ROWS = 4;
+const ROWS = 8;
 
 type Ctx2 = CanvasRenderingContext2D;
 
@@ -273,6 +274,154 @@ function paintTile(part: ShipPartId, feature: boolean, P: Painter, seed: number)
       P.g(5, 5, 4, 4, c1);
       break;
     }
+    case 'afterburner': {
+      P.r(0, 0, TILE, TILE, c0);
+      P.noise(c0, 0.25, seed);
+      if (feature) {
+        P.r(0, 0, TILE, TILE, 0x1c1a22);
+        P.r(2, 2, 12, 12, 0x2c2a36);
+        P.g(3, 3, 10, 10, 0x1d4a8a);
+        P.g(5, 5, 6, 6, c1);
+        P.g(7, 7, 2, 2, 0xeaf6ff);
+      } else {
+        for (let x = 1; x < 15; x += 2) P.r(x, 2, 1, 10, shade(c0, 0.6)); // ribbing
+        P.g(0, 13, TILE, 1, c1);
+        hazard(P, 14, 2);
+      }
+      P.bevel(c0);
+      break;
+    }
+    case 'radiator': {
+      P.r(0, 0, TILE, TILE, c0);
+      for (let x = 1; x < 15; x += 3) {
+        P.r(x, 1, 2, 14, shade(c0, 1.25));
+        P.g(x + 1, 3, 1, 10, feature ? c1 : shade(c1, 0.7));
+      }
+      P.bevel(c0);
+      break;
+    }
+    case 'gyro': {
+      P.r(0, 0, TILE, TILE, c0);
+      P.noise(c0, 0.2, seed);
+      P.r(2, 2, 12, 12, 0x1a2026);
+      P.g(3, 7, 10, 2, c1);
+      P.g(7, 3, 2, 10, shade(c1, 0.7));
+      P.r(6, 6, 4, 4, 0xd8d4c4);
+      if (feature) P.g(7, 7, 2, 2, 0xeaffff);
+      P.bevel(c0);
+      break;
+    }
+    case 'gear': {
+      P.r(0, 0, TILE, TILE, c0);
+      hazard(P, 0, 4);
+      P.r(6, 4, 4, 12, 0x2a2624);
+      break;
+    }
+    case 'miner': {
+      P.r(0, 0, TILE, TILE, c0);
+      P.noise(c0, 0.25, seed);
+      if (feature) {
+        P.r(2, 2, 12, 12, 0x141a12);
+        P.g(4, 4, 8, 8, 0x2a7a32);
+        P.g(6, 6, 4, 4, c1);
+        P.g(7, 7, 2, 2, 0xeaffea);
+      } else {
+        hazard(P, 12, 3);
+        P.r(2, 3, 12, 2, shade(c0, 0.6));
+        P.g(12, 6, 2, 2, c1);
+      }
+      P.bevel(c0);
+      break;
+    }
+    case 'scoop': {
+      P.r(0, 0, TILE, TILE, c0);
+      P.noise(c0, 0.2, seed);
+      if (feature) {
+        P.r(1, 1, 14, 14, 0x1a1608);
+        for (let i = 0; i < 4; i++) P.r(2 + i * 3, 2, 1, 12, 0x3a3420); // intake vanes
+        P.g(1, 1, 14, 1, c1);
+        P.g(1, 14, 14, 1, c1);
+      } else {
+        hazard(P, 0, 3);
+        P.r(3, 6, 10, 6, shade(c0, 0.7));
+        P.g(4, 8, 8, 1, c1);
+      }
+      P.bevel(c0);
+      break;
+    }
+    case 'podS':
+    case 'podL': {
+      P.r(0, 0, TILE, TILE, NEUTRAL);
+      P.noise(NEUTRAL, 0.1, seed);
+      if (part === 'podL') {
+        for (let x = 1; x < TILE; x += 3) P.r(x, 0, 1, TILE, 0xb4b4b4); // container ribs
+        P.r(0, 0, TILE, 2, 0x8a8a8a);
+        P.r(0, 14, TILE, 2, 0x8a8a8a);
+        if (feature) {
+          P.r(4, 5, 8, 6, 0x9a9a9a);
+          P.r(5, 7, 6, 2, 0x5a5a5a); // stencil
+        }
+      } else {
+        P.r(0, 3, TILE, 2, 0x5a5652); // straps
+        P.r(0, 11, TILE, 2, 0x5a5652);
+        P.r(7, 0, 2, TILE, 0x5a5652);
+        if (feature) P.r(10, 6, 3, 3, 0xe8742a);
+      }
+      P.bevel(NEUTRAL);
+      break;
+    }
+    case 'hangar': {
+      P.r(0, 0, TILE, TILE, c0);
+      P.noise(c0, 0.2, seed);
+      if (feature) {
+        P.r(1, 2, 14, 12, 0x24262a);
+        for (let y = 3; y < 13; y += 2) P.r(1, y, 14, 1, 0x34363c); // roller door
+        hazard(P, 13, 2);
+        P.g(2, 1, 2, 1, 0x7dff8a);
+        P.g(12, 1, 2, 1, 0xff4f4f);
+      } else {
+        P.r(2, 3, 12, 8, shade(c0, 0.75));
+        P.r(5, 5, 6, 3, 0xd8d4c4); // drone silhouette
+        P.r(3, 6, 2, 1, 0xd8d4c4);
+        P.r(11, 6, 2, 1, 0xd8d4c4);
+        P.g(7, 6, 2, 1, c1);
+      }
+      P.bevel(c0);
+      break;
+    }
+    case 'greeble': {
+      P.r(0, 0, TILE, TILE, NEUTRAL);
+      P.noise(NEUTRAL, 0.12, seed);
+      P.r(1, 2, TILE - 2, 2, 0x9a9a9a); // pipes
+      P.r(1, 2, TILE - 2, 1, 0xc8c8c8);
+      P.r(3, 6, 2, 9, 0x8a8a8a);
+      P.r(3, 6, 1, 9, 0xbcbcbc);
+      P.r(7, 7, 6, 4, 0x7a7a7a); // box
+      P.r(8, 8, 4, 2, 0x5a5a5a);
+      P.g(11, 12, 2, 2, c1);
+      if (feature) for (let x = 7; x < 14; x += 2) P.r(x, 12, 1, 3, 0x4a4a4a); // vent
+      P.bevel(NEUTRAL);
+      break;
+    }
+    case 'antenna': {
+      P.r(0, 0, TILE, TILE, c0);
+      P.r(6, 0, 4, TILE, 0x55524e);
+      P.g(6, 0, 4, 3, c1);
+      break;
+    }
+    case 'headlight': {
+      P.r(0, 0, TILE, TILE, c0);
+      if (feature) {
+        P.g(2, 2, 12, 12, 0xd8c890);
+        P.g(4, 4, 8, 8, c1);
+      } else P.r(0, 6, TILE, 4, 0x2a2624);
+      break;
+    }
+    case 'strip': {
+      P.g(0, 0, TILE, TILE, 0xffffff);
+      P.g(0, 7, TILE, 2, 0xeeeeee);
+      break;
+    }
   }
 }
 
@@ -373,6 +522,27 @@ class GeoBuilder {
     this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
 
+  /** Add a convex polygon (block-local verts, -0.5..0.5) for shaped blocks. UVs are projected from the closest cube face. */
+  poly(cx: number, cy: number, cz: number, verts: [number, number, number][], n: [number, number, number], tile: number, tint: THREE.Color) {
+    const ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2]);
+    const f = ax >= ay && ax >= az ? (n[0] > 0 ? 0 : 1) : ay >= az ? (n[1] > 0 ? 2 : 3) : n[2] > 0 ? 4 : 5;
+    const F = FACES[f];
+    const light = n[0] * n[0] * FACES[n[0] > 0 ? 0 : 1].light + n[1] * n[1] * FACES[n[1] > 0 ? 2 : 3].light + n[2] * n[2] * FACES[n[2] > 0 ? 4 : 5].light;
+    const base = this.pos.length / 3;
+    const tu = (tile % COLS) / COLS;
+    const tv = 1 - (Math.floor(tile / COLS) + 1) / ROWS;
+    const e = 0.4 / (COLS * TILE);
+    for (const [x, y, z] of verts) {
+      this.pos.push(cx + x, cy + y, cz + z);
+      this.nor.push(n[0], n[1], n[2]);
+      const fu = THREE.MathUtils.clamp(x * F.u.x + y * F.u.y + z * F.u.z + 0.5, 0, 1);
+      const fv = THREE.MathUtils.clamp(x * F.v.x + y * F.v.y + z * F.v.z + 0.5, 0, 1);
+      this.uv.push(tu + e + fu * (1 / COLS - 2 * e), tv + e + fv * (1 / ROWS - 2 * e));
+      this.col.push(tint.r * light, tint.g * light, tint.b * light);
+    }
+    for (let i = 1; i < verts.length - 1; i++) this.idx.push(base, base + i, base + i + 1);
+  }
+
   build(): THREE.BufferGeometry | null {
     if (!this.idx.length) return null;
     const g = new THREE.BufferGeometry();
@@ -393,6 +563,7 @@ function isFeatureFace(b: ShipBlock, f: number): boolean {
   const p = PARTS[b.part];
   if (p.directional) return f === blockDir(b);
   if (b.part === 'cockpit') return f === 2 || f === 4;
+  if (b.part === 'hangar') return f === 0 || f === 1 || f === 3;
   return f === 2;
 }
 
@@ -479,11 +650,111 @@ export function buildShipMesh(bp: ShipBlueprint, opts: ShipMeshOptions = {}): TH
       continue;
     }
 
+    if (b.part === 'gear') {
+      // leg from the block above (or the cell top) down to a foot pad
+      box(0.36, 0.14, 0.36, flat(0x3a3634, curved), b.x, b.y + 0.43, b.z);
+      box(0.16, 0.7, 0.16, flat(0xb8b4a8, curved), b.x, b.y + 0.05, b.z);
+      box(0.24, 0.24, 0.24, flat(0x55524e, curved), b.x, b.y - 0.05, b.z + 0.05);
+      box(0.12, 0.12, 0.1, glowMat(p.colors[1], curved, glow), b.x, b.y + 0.2, b.z + 0.12);
+      box(0.62, 0.1, 0.62, flat(0x2a2624, curved), b.x, b.y - 0.43, b.z);
+      for (const sx of [-1, 1]) box(0.08, 0.1, 0.62, flat(HAZ_Y, curved), b.x + sx * 0.27, b.y - 0.43, b.z);
+      continue;
+    }
+    if (b.part === 'antenna') {
+      const base = [3, 0, 1, 4, 5, 2].find((f) => {
+        const [dx, dy, dz] = dirVector(f);
+        return !!at(b.x + dx, b.y + dy, b.z + dz);
+      }) ?? 3;
+      const h = onFace(b, base);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.1), flat(0x3a3634, curved));
+      foot.position.z = -0.05;
+      const mast = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 1.15), flat(p.colors[0], curved));
+      mast.position.z = -0.6;
+      const crossbar = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.05), flat(p.colors[0], curved));
+      crossbar.position.z = -0.75;
+      const tip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16), glowMat(p.colors[1], curved, glow));
+      tip.position.z = -1.2;
+      h.add(foot, mast, crossbar, tip);
+      continue;
+    }
+    if (b.part === 'headlight') {
+      const d = blockDir(b);
+      const mount = [5, 4, 3, 2, 0, 1].find((f) => {
+        if (f === d) return false;
+        const [dx, dy, dz] = dirVector(f);
+        return !!at(b.x + dx, b.y + dy, b.z + dz);
+      });
+      const [mx, my, mz] = mount !== undefined ? dirVector(mount) : [0, 0, 0];
+      const cx = b.x + mx * 0.3, cy = b.y + my * 0.3, cz = b.z + mz * 0.3;
+      const h = new THREE.Object3D();
+      h.position.set(cx, cy, cz);
+      const [dx, dy, dz] = dirVector(d);
+      h.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(dx, dy, dz));
+      body.add(h);
+      const housing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.34), flat(0x3a3634, curved));
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.06), glowMat(p.colors[1], curved, glow));
+      lens.position.z = 0.18;
+      h.add(housing, lens);
+      if (glow) {
+        const beamMat = mat('beam', curved, () =>
+          new THREE.MeshBasicMaterial({ color: 0xfff2c0, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+        const beam = new THREE.Mesh(new THREE.ConeGeometry(0.7, 3, 6, 1, true), beamMat);
+        beam.rotation.x = -Math.PI / 2;
+        beam.position.z = 1.7;
+        h.add(beam);
+      }
+      continue;
+    }
+    if (b.part === 'strip') {
+      const base = [3, 2, 0, 1, 4, 5].find((f) => {
+        const [dx, dy, dz] = dirVector(f);
+        const n = at(b.x + dx, b.y + dy, b.z + dz);
+        return !!n && PARTS[n.part].solid;
+      }) ?? 3;
+      const h = onFace(b, base);
+      // a glowing bar lying flat against the neighbour, running along the ship where it can
+      const along = base === 4 || base === 5 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.0), glowMat(tint.getHex(), curved, glow));
+      bar.position.z = -0.42;
+      const holderInv = h.quaternion.clone().invert();
+      bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), along.applyQuaternion(holderInv));
+      h.add(bar);
+      continue;
+    }
+    if (b.part === 'podS') {
+      const half = new THREE.Vector3(0.4, 0.36, 0.44);
+      for (let f = 0; f < 6; f++) opaque.face(b.x, b.y - 0.1, b.z, f, half, tileOf('podS', f === 2), tint);
+      // mounting clamp toward the first neighbour
+      const mount = [2, 0, 1, 4, 5, 3].find((f) => {
+        const [dx, dy, dz] = dirVector(f);
+        return !!at(b.x + dx, b.y + dy, b.z + dz);
+      });
+      if (mount !== undefined) {
+        const h = onFace(b, mount);
+        const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.2), flat(0x3a3634, curved));
+        clamp.position.z = -0.08;
+        h.add(clamp);
+      }
+      continue;
+    }
+
     const target = b.part === 'glass' ? glass : opaque;
-    for (let f = 0; f < 6; f++) {
+    const shape = blockShape(b);
+    const hides = (f: number) => {
       const [dx, dy, dz] = dirVector(f);
       const n = at(b.x + dx, b.y + dy, b.z + dz);
-      if (n && PARTS[n.part].solid && (n.part !== 'glass' || b.part === 'glass')) continue;
+      return !!n && PARTS[n.part].solid && (n.part !== 'glass' || b.part === 'glass') && hasFullFace({ shape: blockShape(n), rot: n.rot }, f ^ 1);
+    };
+    if (shape !== 'cube') {
+      for (const face of shapeFaces(shape, b.rot ?? defaultRot(shape))) {
+        if (face.side >= 0 && face.verts.length === 4 && hides(face.side)) continue;
+        const slope = face.side < 0;
+        target.poly(b.x, b.y, b.z, face.verts, face.n, tileOf(b.part, slope || face.side === 2), tint);
+      }
+      continue; // shaped blocks get no extras
+    }
+    for (let f = 0; f < 6; f++) {
+      if (hides(f)) continue;
       target.face(b.x, b.y, b.z, f, HALF, tileOf(b.part, isFeatureFace(b, f)), tint);
     }
 
@@ -497,29 +768,42 @@ export function buildShipMesh(bp: ShipBlueprint, opts: ShipMeshOptions = {}): TH
           box(0.16, 0.34, 0.8, flat(0xe8742a, curved), b.x, b.y + 0.62, b.z + 0.05);
         }
         break;
-      case 'thruster': {
+      case 'thruster':
+      case 'afterburner': {
         const d = blockDir(b);
         const h = onFace(b, d);
-        const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.32, 0.3, 6), flat(0x2a2624, curved));
+        const burner = b.part === 'afterburner';
+        const bell = new THREE.Mesh(
+          burner ? new THREE.CylinderGeometry(0.46, 0.3, 0.7, 8) : new THREE.CylinderGeometry(0.42, 0.32, 0.3, 6),
+          flat(burner ? 0x24222c : 0x2a2624, curved),
+        );
         bell.rotation.x = Math.PI / 2;
-        bell.position.z = 0.15;
+        bell.position.z = burner ? 0.35 : 0.15;
         h.add(bell);
+        const mouth = burner ? 0.7 : 0.3;
+        if (burner) {
+          const band = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.08, 8), glowMat(c1, curved, glow));
+          band.rotation.x = Math.PI / 2;
+          band.position.z = 0.2;
+          h.add(band);
+        }
         const core = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.05, 6), glowMat(c1, curved, glow));
         core.rotation.x = Math.PI / 2;
-        core.position.z = 0.28;
+        core.position.z = mouth - 0.02;
         h.add(core);
         // flame: pivot at nozzle mouth, flame grows along local +z
         const ex = new THREE.Object3D();
-        ex.position.z = 0.3;
-        const outer = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1, 5), flameMat(0xff7a1a, curved));
+        ex.position.z = mouth;
+        const outer = new THREE.Mesh(new THREE.ConeGeometry(burner ? 0.34 : 0.3, 1, 5), flameMat(burner ? 0x3a8cff : 0xff7a1a, curved));
         outer.rotation.x = -Math.PI / 2;
         outer.position.z = 0.5;
-        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.7, 4), flameMat(0xfff0a0, curved));
+        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.7, 4), flameMat(burner ? 0xdff2ff : 0xfff0a0, curved));
         inner.rotation.x = -Math.PI / 2;
         inner.position.z = 0.35;
         ex.add(outer, inner);
         ex.scale.set(1, 1, 0.3);
         ex.userData.dir = d;
+        ex.userData.burner = burner;
         h.add(ex);
         exhausts.push(ex);
         break;
@@ -574,6 +858,76 @@ export function buildShipMesh(bp: ShipBlueprint, opts: ShipMeshOptions = {}): TH
         break;
       case 'cargo':
         if (free(b, 2) && hash(b.x, b.y, b.z) < 0.4) box(0.4, 0.1, 0.4, flat(0x6a5230, curved), b.x, b.y + 0.55, b.z);
+        break;
+      case 'miner': {
+        const h = onFace(b, blockDir(b));
+        const housing = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.44, 0.3), flat(0x3a4630, curved));
+        housing.position.z = 0.15;
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 0.5, 6), flat(0x2a2a26, curved));
+        barrel.rotation.x = Math.PI / 2;
+        barrel.position.z = 0.5;
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.08), glowMat(c1, curved, glow));
+        lens.position.z = 0.77;
+        h.add(housing, barrel, lens);
+        break;
+      }
+      case 'scoop': {
+        const h = onFace(b, blockDir(b));
+        const funnelMat = mat('funnel', curved, () => new THREE.MeshLambertMaterial({ color: 0x5a4c22, flatShading: true, side: THREE.DoubleSide }));
+        const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.3, 0.45, 6, 1, true), funnelMat);
+        funnel.rotation.x = -Math.PI / 2;
+        funnel.position.z = 0.22;
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.05, 3, 6), glowMat(c1, curved, glow));
+        rim.position.z = 0.45;
+        h.add(funnel, rim);
+        break;
+      }
+      case 'radiator':
+        for (const f of [2, 0, 1]) {
+          if (!free(b, f)) continue;
+          const h = onFace(b, f);
+          for (const off of [-0.3, 0, 0.3]) {
+            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.8, 0.3), flat(0x7a4a36, curved));
+            fin.position.set(off, 0, 0.15);
+            h.add(fin);
+            const hot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.6, 0.06), glowMat(c1, curved, glow));
+            hot.position.set(off, 0, 0.31);
+            h.add(hot);
+          }
+          break;
+        }
+        break;
+      case 'gyro': {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.06, 4, 10), glowMat(c1, curved, glow));
+        ring.position.set(b.x, b.y, b.z);
+        ring.rotation.set(Math.PI / 2, 0, Math.PI / 5);
+        body.add(ring);
+        const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.05, 4, 10), flat(0xd8d4c4, curved));
+        ring2.position.set(b.x, b.y, b.z);
+        ring2.rotation.set(0, Math.PI / 3, 0);
+        body.add(ring2);
+        break;
+      }
+      case 'hangar':
+        if (free(b, 2)) {
+          // parked survey drone on the roof
+          box(0.4, 0.12, 0.3, flat(0xd8d4c4, curved), b.x, b.y + 0.62, b.z);
+          box(0.7, 0.04, 0.12, flat(0x55524e, curved), b.x, b.y + 0.66, b.z);
+          box(0.08, 0.06, 0.08, glowMat(c1, curved, glow), b.x, b.y + 0.71, b.z + 0.1);
+        }
+        break;
+      case 'greeble':
+        for (let f = 0; f < 6; f++) {
+          if (!free(b, f) || hash(b.x + f * 7, b.y * 3, b.z) > 0.5) continue;
+          const h = onFace(b, f);
+          const r1 = hash(b.z, f, b.x), r2 = hash(b.y, b.x, f);
+          const pipe = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.12), flat(shade(tint.getHex(), 0.55), curved));
+          pipe.position.set(0, r1 * 0.6 - 0.3, 0.06);
+          pipe.rotation.z = r2 > 0.5 ? Math.PI / 2 : 0;
+          const crate = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.16), flat(shade(tint.getHex(), 0.75), curved));
+          crate.position.set(r2 * 0.5 - 0.25, -r1 * 0.4 + 0.2, 0.08);
+          h.add(pipe, crate);
+        }
         break;
       case 'hull':
       case 'armor':
@@ -631,9 +985,10 @@ export function setExhaust(obj: THREE.Object3D, level: number, boost = 0, time =
   if (!list) return;
   list.forEach((ex, i) => {
     const main = ex.userData.dir === 5;
-    const l = main ? level : level * 0.25;
+    const burner = !!ex.userData.burner;
+    const l = main ? (burner ? level * 0.6 : level) : level * 0.25;
     const flick = 0.85 + 0.15 * Math.sin(time * 41 + i * 2.3) * Math.sin(time * 17 + i);
-    const len = (0.15 + l * 1.5 + (main ? boost * 1.6 : 0)) * flick;
+    const len = (0.15 + l * 1.5 + (main ? boost * (burner ? 2.8 : 1.6) : 0)) * flick;
     ex.visible = l > 0.02 || boost > 0;
     ex.scale.set(0.8 + l * 0.3 + boost * 0.3, 0.8 + l * 0.3 + boost * 0.3, len);
   });

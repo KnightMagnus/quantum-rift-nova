@@ -143,6 +143,19 @@ const FLORA_FOOD: Record<string, string[]> = {
   coral: ['reef polyps', 'coral buds'],
   bulb: ['bulbs', 'marsh roots'],
   none: ['dust lichen', 'mineral crust'],
+  flattop: ['flat-crown leaves', 'dry seed pods'],
+  stalk: ['stalk pith', 'glow bulbs'],
+  giantshroom: ['glow gills', 'cap flesh'],
+  mangrove: ['root shoots', 'vine tips'],
+  crystal: ['crystal lichen', 'geode dust'],
+  ribs: ['bone marrow moss', 'mineral crust'],
+  column: ['basalt lichen', 'ash crust'],
+  kelp: ['kelp fronds', 'drift bulbs'],
+  shrub: ['shrub buds', 'frost berries'],
+  boulder: ['rock moss', 'lichen'],
+  saltpillar: ['salt crust', 'brine algae'],
+  shard: ['glass lichen', 'mineral crust'],
+  snag: ['dead bark', 'grubs'],
 };
 
 const QUIRKS = [
@@ -521,7 +534,7 @@ function sentence(r: Rng, s: Species, planet: PlanetParams): string {
   const biome = s.biome >= 0 ? planet.biomes[s.biome] : r.pick(planet.biomes);
   switch (s.diet) {
     case 'herbivore':
-      out.push(`Grazes on ${r.pick(FLORA_FOOD[biome?.flora ?? 'none'])}.`);
+      out.push(`Grazes on ${r.pick(FLORA_FOOD[biome?.flora ?? 'none'] ?? FLORA_FOOD.none)}.`);
       break;
     case 'carnivore':
       out.push(r.pick(['Hunts smaller fauna.', 'Eats meat. Possibly yours.', 'Stalks anything that moves.']));
