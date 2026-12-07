@@ -1,9 +1,9 @@
 name: Release
+# Cuts a GitHub release whenever package.json's version has no matching tag yet.
 on:
   push:
-    tags: ['v*']
-  release:
-    types: [published]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,21 +13,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version
+        id: v
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          if git rev-parse "v$V" >/dev/null 2>&1; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v4
+        if: steps.v.outputs.exists == 'false'
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx tsc --noEmit && npx vitest run
-      - run: npx vite build
+      - if: steps.v.outputs.exists == 'false'
+        run: npm ci && npx tsc --noEmit && npx vitest run && npx vite build
       - name: Package
+        if: steps.v.outputs.exists == 'false'
         run: |
           mkdir -p pkg/QuantumRiftNova
           cp -r dist pkg/QuantumRiftNova/game
-          cp launcher/serve.ps1 "launcher/Play Quantum Rift Nova.bat" launcher/play.command pkg/QuantumRiftNova/
-          cp launcher/README.txt pkg/QuantumRiftNova/
-          cd pkg && zip -r ../QuantumRiftNova.zip QuantumRiftNova
+          cp launcher/serve.ps1 "launcher/Play Quantum Rift Nova.bat" launcher/play.command launcher/README.txt pkg/QuantumRiftNova/
+          cd pkg && zip -qr ../QuantumRiftNova.zip QuantumRiftNova
       - uses: softprops/action-gh-release@v2
+        if: steps.v.outputs.exists == 'false'
         with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          name: Quantum Rift Nova ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: QuantumRiftNova.zip
-          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Windows: download QuantumRiftNova.zip, unzip it, double-click "Play Quantum Rift Nova.bat".
+            macOS / Linux: run play.command (needs python3).
