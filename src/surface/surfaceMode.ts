@@ -87,6 +87,8 @@ export class SurfaceMode implements Mode {
   private pulseCd = 0;
   private wrecks: Wrecks | null = null;
   private traffic: PlanetTraffic | null = null;
+  /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
+  private holdLocation = false;
   private jobs = new MissionTracker();
   private graveMesh: THREE.Mesh | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
@@ -136,6 +138,7 @@ export class SurfaceMode implements Mode {
 
   enter(args: ModeArgs) {
     if (args.mode !== 'surface') return;
+    this.holdLocation = false;
     const ctx = this.ctx;
     const sys = ctx.system();
     this.scene = new THREE.Scene();
@@ -917,11 +920,17 @@ export class SurfaceMode implements Mode {
       if (sid !== sys.id) return `SYSTEM #${sid} · ${m[2] === 'b' ? 'BODY' : 'STATION'} ${i}`;
       return m[2] === 'b' ? (sys.bodies[i]?.name ?? `BODY ${i}`) : (sys.stations[i]?.name ?? `STATION ${i}`);
     };
+    /** body index if the base is on another planet of this system, else -1 */
+    const otherBody = (wk: string) => {
+      const m = /^g\d+:s(\d+):b(\d+)$/.exec(wk);
+      return m && Number(m[1]) === sys.id && wk !== here ? Number(m[2]) : -1;
+    };
     const rows = all
       .map((b, i) => {
         const same = b.worldKey === here;
+        const body = otherBody(b.worldKey);
         return `<tr><td>${this.baseName(b)}</td><td>${where(b.worldKey)}</td><td>${b.x}, ${b.y}, ${b.z}</td>
-          <td>${same ? `<button data-tp="${i}"${this.inShip ? ' disabled' : ''}>TELEPORT</button>` : '<span class="muted">other world</span>'}
+          <td>${same || body >= 0 ? `<button data-tp="${i}"${this.inShip ? ' disabled' : ''}>TELEPORT</button>` : '<span class="muted">another system</span>'}
           <button data-rn="${i}">RENAME</button></td></tr>`;
       })
       .join('');
@@ -938,6 +947,18 @@ export class SurfaceMode implements Mode {
       if (!el || el.disabled) return;
       if (el.dataset.tp) {
         const b = all[Number(el.dataset.tp)];
+        const body = otherBody(b.worldKey);
+        if (body >= 0) {
+          // another world in this system: the teleporter sends you, and your ship is waiting beside the base
+          ctx.state.location = { mode: 'surface', body, pos: [b.x + 1.5, b.y + 2, b.z + 0.5], shipPos: [b.x + 6.5, b.y + 1, b.z + 0.5], inShip: false };
+          audio.play('arrive');
+          ctx.hud.closePanel();
+          ctx.fx.flash = 1;
+          ctx.hud.toast(`TELEPORTING TO ${this.baseName(b).toUpperCase()}`, 'good');
+          this.holdLocation = true;
+          ctx.switchMode({ mode: 'surface', kind: 'body', body, arrival: 'load' });
+          return;
+        }
         const p = this.player!;
         // the base chunk may not be streamed in yet: drop next to the computer, or above it until it loads
         if (!p.dropTo(b.x + 1.5, b.z + 0.5, b.y + 3)) p.pos.set(b.x + 1.5, b.y + 2, b.z + 0.5);
@@ -1517,6 +1538,7 @@ export class SurfaceMode implements Mode {
   }
 
   private saveLocation() {
+    if (this.holdLocation) return;
     const st = this.ctx.state;
     const p = this.player;
     if (!p || this.phase === 'loading') return;
