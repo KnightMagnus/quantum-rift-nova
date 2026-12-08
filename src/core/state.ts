@@ -1,4 +1,5 @@
 import type { CorvetteState } from '../ship/corvette';
+import type { KnownPortal } from '../surface/portals';
 import type { Expedition } from '../economy/expeditions';
 import type { ShipBlueprint } from '../ship/types';
 
@@ -33,13 +34,15 @@ export interface GameState {
   warpCells: number;
   /** Wreck sites you salvaged or claimed, by site id. */
   sites?: Record<string, 'salvaged' | 'claimed'>;
+  /** woken rift gates, keyed system:body */
+  portals?: Record<string, KnownPortal>;
   suit: { energy: number; shield: number; jet: number; upgrades: number; /** mining tool marks (faster mining, wider scanner pulse) */ tool?: number };
   reputation: number[]; // per faction, -100..100
   discoveries: Record<string, Discovery>;
   visitedSystems: number[];
   market: Record<string, Record<string, number>>; // stationKey -> commodity -> stock delta (player trading moves prices)
   location: Location;
-  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number; tamed?: number; expeditions?: number };
+  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number; tamed?: number; expeditions?: number; gates?: number };
   /** Accepted cantina jobs (economy/missions.ts). */
   missions?: Mission[];
   /** One-off milestones (boarded, orbit, docked...) for the first-steps guide. */

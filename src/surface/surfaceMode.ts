@@ -13,7 +13,7 @@ import { worldUniforms, applyCurvature } from '../world/voxelMaterial';
 import { TerrainGen } from '../world/terrain';
 import type { PlanetParams } from '../world/planet';
 import type { StationParams } from '../station/stationGen';
-import { worldKeys, bodyPosition, FACTIONS, stationPosition } from '../core/universe';
+import { worldKeys, bodyPosition, FACTIONS, stationPosition, systemDetail } from '../core/universe';
 import { B, BLOCKS, FLORA_BLOCKS } from '../core/blocks';
 import { audio } from '../core/audio';
 import { hash32, hashFloat, Rng } from '../core/rng';
@@ -39,6 +39,7 @@ import { cropGrowth } from './crops';
 import { Meteors } from './meteors';
 import { corvetteParams, corvetteKey, corvetteLayout, corvetteBlueprint, MODULES, MAX_MODULES, CORVETTE_PRICE, STARTER_MODULES, corvetteActive, type CorvetteModule } from '../ship/corvette';
 import { EXPEDITIONS, MAX_CREW, crewCost, expeditionReward, type ExpeditionKind } from '../economy/expeditions';
+import { PortalGate, portalSite, portalKey, portalArrival, WAKE_COST, type KnownPortal } from './portals';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -116,6 +117,7 @@ export class SurfaceMode implements Mode {
   private pulse: ScanPulse | null = null;
   private pulseCd = 0;
   private wrecks: Wrecks | null = null;
+  private gate: PortalGate | null = null;
   private traffic: PlanetTraffic | null = null;
   /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
   private holdLocation = false;
@@ -232,6 +234,11 @@ export class SurfaceMode implements Mode {
       const st = ctx.state;
       this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
       this.scene.add(this.wrecks.group);
+      const ps = portalSite(this.planet);
+      if (ps) {
+        this.gate = new PortalGate(ps, world.W, !!st.portals?.[portalKey(sys.id, this.index)]);
+        this.scene.add(this.gate.group);
+      }
       this.player.extraSolid = (x, y, z) => this.wrecks?.solidAt(x, y, z) ?? false;
       this.traffic = new PlanetTraffic(this.planet.seed, sys.faction);
       this.scene.add(this.traffic.group);
@@ -416,6 +423,8 @@ export class SurfaceMode implements Mode {
     this.pulse = null;
     this.wrecks?.dispose();
     this.wrecks = null;
+    this.gate?.dispose();
+    this.gate = null;
     this.traffic?.dispose();
     this.traffic = null;
     this.meteors?.dispose();
@@ -604,6 +613,7 @@ export class SurfaceMode implements Mode {
     this.life?.update(dt);
     const fp = this.inShip ? this.shipPos : player.pos;
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
+    this.gate?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
     this.updateWaypoint();
     this.updateRecall(dt);
@@ -1088,6 +1098,66 @@ export class SurfaceMode implements Mode {
         audio.play('buy');
         this.openSuitShop();
       };
+  }
+
+  /** Rift gate: wake it with lumite, then step through to any other woken gate. */
+  private useGate() {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const gate = this.gate!;
+    const sys = ctx.system();
+    const here = portalKey(sys.id, this.index);
+    if (!gate.awake) {
+      if ((st.inventory[B.LUMITE] ?? 0) < WAKE_COST) {
+        audio.play('error');
+        ctx.hud.toast(`THE RING NEEDS ${WAKE_COST} LUMITE TO WAKE`, 'warn');
+        return;
+      }
+      st.inventory[B.LUMITE] -= WAKE_COST;
+      if (st.inventory[B.LUMITE] <= 0) delete st.inventory[B.LUMITE];
+      st.portals = { ...(st.portals ?? {}), [here]: { system: sys.id, body: this.index, x: gate.site.x, z: gate.site.z, name: sys.bodies[this.index].name } };
+      st.stats.gates = Object.keys(st.portals).length;
+      gate.setAwake(true);
+      audio.play('levelup');
+      ctx.fx.flash = Math.max(ctx.fx.flash, 0.6);
+      ctx.fx.tint = [0.7, 0.5, 1];
+      ctx.fx.tintAmt = 0.5;
+      ctx.hud.toast('RIFT GATE AWAKE · it joins your gate network', 'good', 5000);
+      ctx.save();
+      return;
+    }
+    const others = Object.entries(st.portals ?? {}).filter(([k]) => k !== here);
+    ctx.input.unlock();
+    const rows = others
+      .map(([k, g], i) => {
+        const s = systemDetail(st.galaxySeed, g.system);
+        return `<tr><td>${esc(g.name)}<br><span class="muted">${esc(s.name)} system${g.system === sys.id ? ' · this system' : ''}</span></td><td><button data-go="${i}" data-key="${k}">STEP THROUGH</button></td></tr>`;
+      })
+      .join('');
+    const el = ctx.hud.openPanel(
+      'RIFT GATE',
+      `<p class="muted">The ring hums. Through the surface you can see every other gate you have woken.</p>` +
+        (rows ? `<table>${rows}</table>` : '<p>This is the only gate you have woken so far. Find another ring on a different planet and wake it to open a route.</p>') +
+        '<p class="muted">Your ship follows you through and lands beside the far gate.</p>',
+    );
+    el.querySelectorAll<HTMLButtonElement>('[data-go]').forEach((b) => (b.onclick = () => this.travelGate(st.portals![b.dataset.key!])));
+  }
+
+  private travelGate(g: KnownPortal) {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    ctx.hud.closePanel();
+    this.riding = false;
+    const [x, z] = portalArrival(g);
+    if (g.system !== st.systemId) ctx.setSystem(g.system);
+    st.location = { mode: 'surface', body: g.body, pos: [x, 0, z], shipPos: [x + 6, 0, z + 4], inShip: false };
+    this.holdLocation = true;
+    audio.play('jump');
+    ctx.fx.flash = 1;
+    ctx.fx.tint = [0.7, 0.5, 1];
+    ctx.fx.tintAmt = 1;
+    ctx.save();
+    ctx.switchMode({ mode: 'surface', kind: 'body', body: g.body, arrival: 'load' });
   }
 
   /** The carrier's command desk: hire crew, send them out on expeditions, collect what they bring back. */
@@ -1617,6 +1687,10 @@ export class SurfaceMode implements Mode {
       } else if (this.ruinCache() && !ctx.hud.panelOpen) {
         prompt = '[E] Pry open the cache at the foot of the monolith';
         if (E) this.openRuinCache();
+      } else if (this.gate && !ctx.hud.panelOpen && this.gate.distance(p.pos.x, p.pos.z) < 6 && Math.abs(p.pos.y - this.gate.site.y) < 8) {
+        const lum = ctx.state.inventory[B.LUMITE] ?? 0;
+        prompt = this.gate.awake ? '[E] Rift gate · choose a destination' : `[E] Wake the rift gate (${WAKE_COST} lumite, you have ${lum})`;
+        if (E) this.useGate();
       } else if (this.wrecks && !ctx.hud.panelOpen && this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)) {
         const w = this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)!;
         prompt = `[E] Crashed ${w.offer.cls.toLowerCase()}: ${w.offer.bp.name}`;
@@ -2158,6 +2232,10 @@ export class SurfaceMode implements Mode {
       if (wp) {
         const m = bearingTo(wp.x, wp.z);
         if (m.dist > 4) marks.push({ glyph: '✚', color: '#5ae8ff', ...m });
+      }
+      if (this.gate) {
+        const g = this.gate.bearing(here.x, here.z);
+        if (g.dist > 8 && (g.dist < 700 || this.gate.awake)) marks.push({ glyph: '◎', color: '#b48cff', ...g });
       }
       for (const c of this.meteors?.craters ?? []) marks.push({ glyph: '✹', color: '#ffa040', ...bearingTo(c.x, c.z) });
       if (this.graveHere()) marks.push({ glyph: '●', color: '#ff4f6a', ...bearingTo(st.grave!.x, st.grave!.z) });
