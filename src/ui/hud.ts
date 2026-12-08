@@ -22,7 +22,7 @@ const CSS = `
 #hud .slot canvas { width:28px; height:28px; image-rendering:pixelated; margin-top:4px; }
 #hud .slot b { position:absolute; right:3px; bottom:1px; font-weight:normal; }
 #hud .prompt { position:absolute; left:50%; top:60%; transform:translateX(-50%); }
-#hud .toasts { position:absolute; left:50%; top:14%; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; }
+#hud .toasts { position:absolute; left:50%; top:max(132px, 25%); transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; }
 #hud .toast { animation: tin .25s steps(4); }
 #hud .center { position:absolute; left:50%; top:40%; transform:translate(-50%,-50%); font-size:28px; letter-spacing:6px; text-align:center; }
 #hud .warn { color:var(--red); text-shadow:0 0 8px var(--red); }

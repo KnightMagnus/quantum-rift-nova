@@ -10,6 +10,9 @@ export const worldUniforms = {
   uDaylight: { value: 1 }, // 0 night .. 1 noon
   uSunTint: { value: new THREE.Color(1, 1, 1) },
   uTime: { value: 0 },
+  uSunDir: { value: new THREE.Vector3(0, 1, 0) }, // toward the sun (moon is the opposite)
+  uNightTint: { value: new THREE.Color(0.42, 0.52, 0.95) }, // moonlight colour
+  uHasSun: { value: 1 }, // 0 inside stations: no directional light
 };
 
 /** GLSL: bend world position around the camera to fake a planet's curvature. */
@@ -28,6 +31,7 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
     transparent,
     depthWrite: !transparent,
     side: transparent ? THREE.DoubleSide : THREE.FrontSide,
+    defines: transparent ? { TRANSPARENT_PASS: 1 } : {},
     vertexShader: /* glsl */ `
       ${CURVE_GLSL}
       attribute vec2 st;
@@ -37,13 +41,17 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
       varying vec3 vInfo;
       varying vec4 vLight;
       varying float vDist;
-      varying vec3 vNormalish;
+      varying vec3 vWorld;
+      varying vec3 vView;
       void main() {
         vSt = st;
         vInfo = info;
         vLight = light;
-        vec4 wp = curveWorld(modelMatrix * vec4(position, 1.0));
-        vDist = length(wp.xyz - cameraPosition);
+        vec4 w0 = modelMatrix * vec4(position, 1.0);
+        vWorld = w0.xyz;
+        vec4 wp = curveWorld(w0);
+        vView = wp.xyz - cameraPosition;
+        vDist = length(vView);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -54,10 +62,17 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
       uniform float uFogFar;
       uniform float uDaylight;
       uniform vec3 uSunTint;
+      uniform vec3 uSunDir;
+      uniform vec3 uNightTint;
+      uniform float uHasSun;
+      uniform float uTime;
       varying vec2 vSt;
       varying vec3 vInfo;
       varying vec4 vLight;
       varying float vDist;
+      varying vec3 vWorld;
+      varying vec3 vView;
+      float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       void main() {
         float tile = vInfo.x;
         vec2 cell = vec2(mod(tile, ${ATLAS_COLS}.0), floor(tile / ${ATLAS_COLS}.0));
@@ -65,15 +80,44 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
         f = clamp(f, 0.001, 0.999);
         vec4 tex = texture2D(uAtlas, (cell + f) / vec2(${ATLAS_COLS}.0, ${ATLAS_ROWS}.0));
         if (tex.a < 0.05) discard;
-        // flood-filled light: sky (scaled by daylight) + coloured block light, squared for a punchy falloff
+        // flat face normal from screen derivatives: every block face gets one hard light value
+        vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+        vec3 sunD = normalize(uSunDir);
+        float sunLam = max(dot(n, sunD), 0.0);
+        float moonLam = max(dot(n, -sunD), 0.0);
+        // sky light: bright sun-facing faces by day, a cold dim moonlight at night
         float sky = vLight.a * vLight.a;
-        vec3 blk = vLight.rgb * vLight.rgb * 1.35;
-        vec3 amb = vec3(sky * mix(0.18, 1.0, uDaylight)) * mix(vec3(1.0), uSunTint, 0.35);
-        vec3 lit = max(amb, blk) + min(amb, blk) * 0.5 + 0.025;
-        vec3 col = tex.rgb * vInfo.y * min(lit, vec3(1.35));
-        if (vInfo.z > 0.5) col = tex.rgb * mix(1.0, 1.15, 1.0 - uDaylight);
+        vec3 sunCol = mix(vec3(1.0), uSunTint, 0.35);
+        vec3 dayAmb = sunCol * (0.78 + 0.34 * sunLam * uHasSun);
+        vec3 nightAmb = uNightTint * (0.05 + 0.07 * moonLam * uHasSun);
+        float d = mix(uDaylight, 1.0, 1.0 - uHasSun);
+        vec3 amb = sky * mix(nightAmb, dayAmb, d);
+        // golden hour: warm the sun side, cool the shadow side
+        float dusk = (1.0 - abs(d * 2.0 - 1.0)) * uHasSun;
+        amb *= mix(vec3(1.0), mix(vec3(0.8, 0.85, 1.05), vec3(1.25, 0.95, 0.7), sunLam), dusk * 0.6);
+        vec3 blk = vLight.rgb * vLight.rgb * 1.45;
+        vec3 lit = max(amb, blk) + min(amb, blk) * 0.5 + 0.012;
+        vec3 col = tex.rgb * vInfo.y * min(lit, vec3(1.4));
+        if (vInfo.z > 0.5) col = tex.rgb * mix(1.05, 1.25, 1.0 - d);
+        #ifdef TRANSPARENT_PASS
+        // liquid / glass tops: pixel shimmer and a hard sun glint
+        if (n.y > 0.5) {
+          vec2 q = floor(vWorld.xz * 4.0);
+          float w = hash2(q + floor(uTime * 3.0 + hash2(q) * 4.0));
+          col *= 0.92 + 0.16 * step(0.82, w);
+          vec3 vd = normalize(vView);
+          float spec = pow(max(dot(reflect(vd, n), sunD), 0.0), 48.0) * d * uHasSun;
+          col += sunCol * step(0.5, spec + w * 0.25 * spec) * 0.6;
+        }
+        #endif
+        // fog with sun inscatter: haze glows toward the sun, sinks to deep blue at night
+        vec3 vd = normalize(vView);
         float fog = smoothstep(uFogNear, uFogFar, vDist);
-        col = mix(col, uFogColor * mix(0.15, 1.0, uDaylight), fog);
+        float scatter = pow(max(dot(vd, sunD), 0.0), 6.0) * uHasSun;
+        vec3 fogDay = mix(uFogColor, uFogColor * 0.6 + sunCol * 0.55, scatter * 0.7);
+        vec3 fogNight = uFogColor * 0.03 + uNightTint * 0.02;
+        vec3 fogC = mix(fogNight, fogDay, d);
+        col = mix(col, fogC, fog);
         gl_FragColor = vec4(col, tex.a);
         #include <colorspace_fragment>
       }

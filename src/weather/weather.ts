@@ -145,7 +145,7 @@ export class Weather {
       if (this.intensity <= 0) this.kind = w.kind;
     } else this.intensity = Math.min(1, this.intensity + dt * 0.25);
     const look = LOOKS[this.kind];
-    this.mat.color.setHex(look.color);
+    this.mat.color.setHex(look.color).multiplyScalar(this.kind === 'glitch' ? 1 : 0.22 + 0.78 * daylight); // rain and snow sink into the dark at night
     this.mat.size = look.size;
     this.mat.opacity = 0.85 * this.intensity;
     const active = Math.floor(look.count * this.intensity * (sheltered ? 0.25 : 1));

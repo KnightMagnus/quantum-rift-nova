@@ -6,6 +6,10 @@ import type { Input } from '../core/input';
 import type { GameState } from '../core/state';
 import { audio } from '../core/audio';
 import { applyCurvature } from '../world/voxelMaterial';
+import { collisionBoxes, type Box } from '../world/shapes';
+import { buildHumanoid, ASTRONAUT, type Humanoid } from '../actors/humanoid';
+
+const FULL_CELL: Box[] = [{ min: [0, 0, 0], max: [1, 1, 1] }];
 
 // First-person explorer: walk, jump, jetpack, swim, mine, place.
 
@@ -41,6 +45,12 @@ export class Player {
   /** Jetpack drain multiplier (lower inside a base claim). */
   jetDrain = 1;
   onLadder = false;
+  private smoothEye: number | null = null;
+  /** The astronaut you see in third person (and in mirrors, one day). */
+  readonly body: Humanoid;
+  /** V toggles a chase camera behind the suit. */
+  thirdPerson = false;
+  private camDist = 0;
   private hotbarSig = '';
   private placeTimer = 0;
   readonly ghost: THREE.Mesh;
@@ -52,6 +62,8 @@ export class Player {
     readonly state: GameState,
   ) {
     this.camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.08, 2000);
+    this.body = buildHumanoid(ASTRONAUT, true);
+    this.body.root.visible = false;
     const g = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004));
     this.highlight = new THREE.LineSegments(g, applyCurvature(new THREE.LineBasicMaterial({ color: 0xffd060 })));
     this.highlight.visible = false;
@@ -102,10 +114,17 @@ export class Player {
       for (let bz = z0; bz <= z1; bz++)
         for (let bx = x0; bx <= x1; bx++) {
           if (!this.world.solidAt(bx, by, bz)) continue;
-          const d = BLOCKS[this.world.getBlock(bx, by, bz)];
-          const h = d?.colH ?? 1;
-          if (by + h <= y + 0.0005) continue; // standing on top of a low block (slab)
-          top = Math.max(top, d?.noStep ? Infinity : by + h);
+          const id = this.world.getBlock(bx, by, bz);
+          const d = BLOCKS[id];
+          const boxes = id >= 0 ? collisionBoxes(id) : FULL_CELL;
+          for (const b of boxes) {
+            const t = by + b.max[1];
+            if (t <= y + 0.0005) continue; // standing on top of a low box (slab, stair step)
+            if (by + b.min[1] >= y + HEIGHT_P) continue;
+            if (bx + b.max[0] <= x - HALF_W || bx + b.min[0] >= x + HALF_W) continue;
+            if (bz + b.max[2] <= z - HALF_W || bz + b.min[2] >= z + HALF_W) continue;
+            top = Math.max(top, d?.noStep ? Infinity : t);
+          }
         }
     return top;
   }
@@ -134,8 +153,30 @@ export class Player {
       this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch));
     }
     if (!this.frozen) this.physics(dt);
-    this.camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
+    // ease the view up after an auto-step so stairs feel like a ramp, not a jolt
+    const eyeY = this.pos.y + EYE;
+    if (this.smoothEye === null || eyeY < this.smoothEye || eyeY - this.smoothEye > 1.2) this.smoothEye = eyeY;
+    else this.smoothEye += (eyeY - this.smoothEye) * Math.min(1, dt * 18);
+    this.camera.position.set(this.pos.x, this.smoothEye, this.pos.z);
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    // chase camera: pull back along the view line (and a little over the shoulder), stopping short of walls
+    const want = this.thirdPerson && !this.frozen ? 4 : 0;
+    this.camDist += (want - this.camDist) * Math.min(1, dt * 8);
+    if (this.camDist > 0.05) {
+      const back = this.forward().multiplyScalar(-1);
+      const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+      const origin = this.camera.position.clone().addScaledVector(right, 0.55 * (this.camDist / 4)).add(new THREE.Vector3(0, 0.25 * (this.camDist / 4), 0));
+      const hit = this.world.raycast(origin, back, this.camDist + 0.3);
+      const d = hit ? Math.max(0.2, hit.dist - 0.3) : this.camDist;
+      this.camera.position.copy(origin).addScaledVector(back, d);
+    }
+    const showBody = this.camDist > 0.8;
+    this.body.root.visible = showBody;
+    if (showBody) {
+      this.body.root.position.copy(this.pos);
+      this.body.root.rotation.y = this.yaw;
+      this.body.animate(dt, this.onGround ? Math.hypot(this.vel.x, this.vel.z) : 0);
+    }
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
     if (lookEnabled) this.interact(dt);
@@ -240,7 +281,12 @@ export class Player {
 
   private interact(dt: number) {
     const inp = this.input;
-    const hit = this.world.raycast(this.eye, this.forward(), REACH);
+    // third person: aim along the camera's view line so the crosshair is honest, but keep the reach from the suit
+    const tp = this.camDist > 0.05;
+    const aimFrom = tp ? this.camera.position.clone() : this.eye;
+    const back = tp ? this.camera.position.distanceTo(this.eye) : 0;
+    const hit = this.world.raycast(aimFrom, this.forward(), REACH + back);
+    if (hit && tp) hit.dist = Math.max(0, hit.dist - back);
     this.lookHit = hit;
     if (hit) {
       this.highlight.visible = true;

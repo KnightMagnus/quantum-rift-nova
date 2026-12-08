@@ -31,7 +31,8 @@ npm run build    # static site in dist/
 - **Building.** About 120 block types including coloured hull plates, glass, stairs, slabs, ladders, pipes, doors, airlocks and coloured lamps. Light spreads from lamps and glowing ores, so caves are dark until you light them. A Base Computer claims a 32-block radius; a sealed room inside a claim reads PRESSURISED and keeps hazards out. Tab opens the build catalogue with 51 crafting recipes, B lists your bases.
 - **Three speeds.** Thrusters and boost for flying over a planet, the pulse drive for crossing a system, and warp jumps between systems from the galaxy map (each jump spends a warp cell).
 - **Orbit to ground.** Fly into a planet's atmosphere for an entry burn that drops you over the matching spot on the surface. Climb above altitude 150 to leave again.
-- **Stations.** Interiors are built from modular rooms (hangar, market, shipyard bay, observation dome, reactor, habs, an empty room for building). Dock by flying slowly into the hangar and pressing E.
+- **Stations.** Every station has a long open hangar down one side, with a landing pad for you and five or six more for visitors. Ships fly in through the open mouth, park for a minute or two and leave again, and any ship sitting on a pad is for sale, with your current ship taken in part exchange. Vendors staff a row of kiosks along the back wall: trade goods, ship broker, suit outfitter (five upgrade marks against hazards and jetpack drain), shipyard and cantina. Behind the hangar the rest of the station is built from modular rooms (market, shipyard bay, observation dome, reactor, habs, an empty room for building). Dock by flying slowly into the hangar and pressing E.
+- **Look.** Everything renders at a third of screen resolution with ordered dithering and a crushed palette. Block faces take light from the sun's direction, nights are lit by a dim blue moon, haze brightens toward the sun, and a deck of blocky clouds drifts overhead. From orbit, planets show a stepped day/night line, drifting pixel clouds with shadows, glinting oceans and glowing lava seas on the night side. F4 switches to a faster low setting without glow and clouds.
 - **Economy.** Station prices depend on the system's economy, a seeded variance, recent player trades and your reputation with the faction that owns the system.
 - **Traffic.** Traders fly between stations and planets, police patrol, and pirates turn up more often in lawless systems. Shooting traders or police costs reputation.
 - **Anomalies.** Black holes pull your ship in and throw you to a distant system if you cross the event horizon. Ringworld fragments are engineered strips over a void. Glitch planets have terraced terrain, floating error cubes, gravity flips and malformed creatures.
@@ -46,7 +47,8 @@ npm run build    # static site in dist/
 | 1–9, wheel | pick a block |
 | F | scan |
 | R | recharge suit with Lumite |
-| E | board ship, use terminals |
+| E | board ship, use terminals and kiosks, inspect a ship for sale |
+| V | first / third person |
 
 | Ship | |
 | --- | --- |
@@ -59,7 +61,7 @@ npm run build    # static site in dist/
 | T / G / X | cycle target / galaxy map / jettison cargo |
 | E | land, or request docking |
 
-H shows the controls in game, M mutes, N changes radio station, ESC releases the mouse or closes a panel.
+H shows the controls in game, M mutes, N changes radio station, F4 toggles graphics quality, ESC releases the mouse or closes a panel.
 
 ## Code
 
@@ -70,10 +72,11 @@ TypeScript, Three.js, Vite. Chunk generation and greedy meshing run in Web Worke
 | `src/core` | seeds and RNG, name generator, block registry, universe (galaxy, systems), pixel renderer, input, audio |
 | `src/world` | terrain generator, greedy mesher, chunk worker, chunk streaming, curved-horizon material |
 | `src/surface`, `src/player`, `src/weather` | on-foot and low-altitude play, sky, weather and hazards |
+| `src/actors` | blocky humanoids: the player's suit and station crowds |
 | `src/fauna` | species generation, creature meshes, creature AI |
 | `src/ship` | part catalogue, stat calculation, ship meshes, flight model, shipyard editor |
 | `src/space`, `src/galaxy` | system flight, NPC traffic, combat, docking, galaxy map and warp |
-| `src/station`, `src/economy` | station interior generator, goods, prices, trade screen |
+| `src/station`, `src/economy` | station interior generator, hangar life (crowds, visiting ships), goods, prices, trade screen |
 | `src/save` | IndexedDB saves and the world edit diffs |
 
 `ARCHITECTURE.md` lists the module contracts.
