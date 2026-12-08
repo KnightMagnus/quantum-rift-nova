@@ -79,7 +79,7 @@ export class SystemView {
     sys.stations.forEach((s, i) => {
       const g = buildStationModel(s.seed, FACTIONS[sys.faction].color, s.archetype);
       this.root.add(g);
-      this.stations.push({ index: i, group: g, spin: 0.02 + (hash32('spin', s.seed) % 100) / 4000, radius: g.userData.radius as number, core: (g.userData.core as number) ?? (g.userData.radius as number) * 0.45 });
+      this.stations.push({ index: i, group: g, spin: s.carrier ? 0 : 0.02 + (hash32('spin', s.seed) % 100) / 4000, radius: g.userData.radius as number, core: (g.userData.core as number) ?? (g.userData.radius as number) * 0.45 });
     });
     this.asteroids = new AsteroidView(sys);
     this.root.add(this.asteroids.group);
@@ -307,7 +307,8 @@ export class SystemView {
     for (const s of this.stations) {
       stationPosition(this.sys, s.index, t, p);
       s.group.position.set(p[0], p[1], p[2]);
-      s.group.rotation.y = (t * s.spin) % TAU;
+      const info = this.sys.stations[s.index];
+      s.group.rotation.y = info.carrier ? info.carrier.yaw : (t * s.spin) % TAU;
       animateStation(s.group, t);
     }
     if (this.disk) this.disk.rotation.z = (t * 0.15) % TAU;

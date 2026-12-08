@@ -429,6 +429,51 @@ function buildRock(r: Rng, k: Kit, g: THREE.Group, M: Mats, bl: THREE.Mesh[], se
   return { mouth, radius: R + 12, core: R * 0.6 };
 }
 
+/**
+ * The player's capital ship: a long hull along Z with a hangar bay opening on the -X flank,
+ * a bridge tower aft, cargo pods along the spine and four big engine bells.
+ */
+function buildCarrier(r: Rng, k: Kit, g: THREE.Group, M: Mats, bl: THREE.Mesh[]) {
+  const L = 230,
+    W = 34,
+    H = 26;
+  // main hull: a stepped block with a tapered prow
+  k.box(W, H, L * 0.7, M.hull, W * 0.1, 0, 10);
+  k.box(W * 0.8, H * 0.75, L * 0.18, M.hull, W * 0.1, -1, -L * 0.36);
+  k.box(W * 0.5, H * 0.5, L * 0.1, M.dark, W * 0.1, -2, -L * 0.48);
+  k.box(W + 2, 2, L * 0.7, M.faction, W * 0.1, H / 2 + 1, 10);
+  k.box(W + 1, 3, L * 0.6, M.dark, W * 0.1, -H / 2 - 1.5, 14);
+  // window bands down both flanks
+  for (const side of [-1, 1]) k.box(0.6, 3, L * 0.6, M.winStrip, W * 0.1 + side * (W / 2 + 0.3), 4, 14);
+  // spine cargo pods
+  for (let i = 0; i < 6; i++) {
+    const z = -40 + i * 22;
+    k.box(10, 8, 18, r.chance(0.5) ? M.faction : M.dark, W * 0.1 - 9, H / 2 + 6, z);
+    k.box(10, 8, 18, r.chance(0.5) ? M.faction : M.dark, W * 0.1 + 9, H / 2 + 6, z);
+  }
+  // bridge tower aft
+  k.box(16, 22, 20, M.hull, W * 0.1, H / 2 + 11, 74);
+  k.box(17, 3, 21, M.winStrip, W * 0.1, H / 2 + 18, 74);
+  k.box(4, 14, 4, M.dark, W * 0.1, H / 2 + 29, 78);
+  beacon(g, M, bl, W * 0.1, H / 2 + 37, 78, 2.5);
+  // engines
+  for (const ex of [-9, 9])
+    for (const ey of [-6, 6]) {
+      k.cyl(6, 8, 14, 8, M.dark, W * 0.1 + ex, ey, L * 0.35 + 22, Math.PI / 2, 0, 0);
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('#7ad8ff', 16, true), depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.8 }));
+      glow.position.set(W * 0.1 + ex, ey, L * 0.35 + 31);
+      glow.scale.setScalar(16);
+      g.add(glow);
+    }
+  // running lights on the prow and tail
+  beacon(g, M, bl, W * 0.1, 0, -L * 0.53, 2);
+  beacon(g, M, bl, W * 0.1 - W / 2, -H / 2, 80, 2);
+  beacon(g, M, bl, W * 0.1 + W / 2, -H / 2, 80, 2);
+  // hangar bay bulging from the port flank, mouth facing -X
+  const mouth = hangar(k, g, M, bl, W * 0.1 - W / 2 - 8, -2, 0, 1.05);
+  return { mouth, radius: L * 0.55, core: W * 0.6 };
+}
+
 export function buildStationModel(seed: number, factionColor: string, archetype: StationArchetype = 'cluster'): THREE.Group {
   const r = new Rng(hash32('station-model', seed));
   const g = new THREE.Group();
@@ -444,7 +489,9 @@ export function buildStationModel(seed: number, factionColor: string, archetype:
           ? buildFrame(r, k, g, M, blinkers)
           : archetype === 'rock'
             ? buildRock(r, k, g, M, blinkers, seed)
-            : buildCluster(r, k, g, M, blinkers);
+            : archetype === 'carrier'
+              ? buildCarrier(r, k, g, M, blinkers)
+              : buildCluster(r, k, g, M, blinkers);
   k.finish();
   g.userData.mouth = res.mouth;
   g.userData.mouthNormal = new THREE.Vector3(-1, 0, 0);

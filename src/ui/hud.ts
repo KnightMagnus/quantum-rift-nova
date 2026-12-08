@@ -50,7 +50,7 @@ const CSS = `
 `;
 
 const TAU = Math.PI * 2;
-const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
+export const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
 
 export class Hud {
   readonly root: HTMLDivElement;

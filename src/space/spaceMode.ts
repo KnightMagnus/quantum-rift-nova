@@ -79,6 +79,7 @@ export class SpaceMode implements Mode {
   private hailedShown = 0;
   private distress: { id: number; pirates: number[]; t: number } | null = null;
   private distressTimer = 120;
+  private carrierArrived = false;
   private locTimer = 0;
   private lowShieldWarned = false;
   // mining
@@ -109,8 +110,10 @@ export class SpaceMode implements Mode {
     if (args.mode !== 'space') return;
     const ctx = this.ctx;
     if (args.from === 'body') setFlag(ctx.state, 'orbit');
+    // the capital ship jumps with you
+    if (args.from === 'warp' && ctx.state.carrier) ctx.state.carrier.system = ctx.state.systemId;
     const sys = ctx.system();
-    if (!this.view || this.view.sys.id !== sys.id || this.view.sys.seed !== sys.seed) {
+    if (!this.view || this.view.sys !== sys) {
       this.view?.dispose();
       this.view = new SystemView(sys, ctx.state.galaxySeed);
       this.scene.add(this.view.root);
@@ -177,6 +180,18 @@ export class SpaceMode implements Mode {
         ctx.fx.tint = [0.7, 0.85, 1.2];
         ctx.fx.tintAmt = 0.5;
         audio.play('arrive');
+        if (ctx.state.carrier) {
+          // drop out of warp just behind and beside you
+          const c = ctx.state.carrier;
+          const side = new THREE.Vector3(-fwd.z, 0, fwd.x).normalize();
+          const at = this.ship.position.clone().addScaledVector(fwd, 300).addScaledVector(side, 200);
+          c.pos[0] = at.x;
+          c.pos[1] = at.y;
+          c.pos[2] = at.z;
+          // hangar mouth (-X local) turned toward the arrival point
+          c.yaw = Math.atan2(-side.z, side.x);
+          this.carrierArrived = true;
+        }
         break;
       }
       case 'load':
@@ -213,6 +228,10 @@ export class SpaceMode implements Mode {
       if (sys.nebula >= 0) ctx.hud.toast(`INSIDE THE ${nebulae(ctx.state.galaxySeed)[sys.nebula].name.toUpperCase()}`, 'info', 4000);
     }
     if (sys.star === 'X' && args.from === 'warp') ctx.hud.toast('GRAVITY WELL DETECTED. KEEP YOUR DISTANCE.', 'warn', 5000);
+    if (this.carrierArrived) {
+      this.carrierArrived = false;
+      ctx.hud.toast(`${ctx.state.carrier!.name.toUpperCase()} HAS JUMPED IN WITH YOU`, 'good', 4000);
+    }
     if (args.from === 'warp' && ctx.state.routeTo !== undefined) {
       const goal = ctx.state.routeTo;
       if (goal === sys.id) {

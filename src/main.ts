@@ -6,7 +6,7 @@ import { Hud } from './ui/hud';
 import { audio } from './core/audio';
 import type { GameCtx, Mode, ModeArgs, ModeName } from './core/game';
 import type { GameState } from './core/state';
-import { systemDetail, galaxy, FACTIONS, type StarSystem } from './core/universe';
+import { systemDetail, galaxy, FACTIONS, withCarrier, type StarSystem } from './core/universe';
 import { EditStore } from './save/edits';
 import { saveGame, loadGame } from './save/save';
 import { SurfaceMode } from './surface/surfaceMode';
@@ -29,6 +29,7 @@ hud.root.style.display = 'none';
 let state: GameState;
 let edits = new EditStore();
 let sysCache: StarSystem | null = null;
+let sysCarrier: unknown = null;
 const modes = new Map<ModeName, Mode | null>();
 let current: Mode | null = null;
 let saveTimer = 0;
@@ -46,7 +47,11 @@ const ctx: GameCtx = {
     return edits;
   },
   system() {
-    if (!sysCache || sysCache.id !== state.systemId) sysCache = systemDetail(state.galaxySeed, state.systemId);
+    const c = state.carrier && state.carrier.system === state.systemId ? state.carrier : null;
+    if (!sysCache || sysCache.id !== state.systemId || sysCarrier !== c) {
+      sysCache = withCarrier(systemDetail(state.galaxySeed, state.systemId), c);
+      sysCarrier = c;
+    }
     return sysCache;
   },
   setSystem(id: number) {
@@ -232,6 +237,7 @@ function help() {
       <tr><td>R</td><td>recharge suit with Lumite ore or a Shield Cell</td></tr>
       <tr><td>E</td><td>board ship, use terminal or kiosk, inspect a ship for sale</td></tr>
       <tr><td>K</td><td>drop a waypoint on a planet (shown on the compass); K near it clears it</td></tr>
+      <tr><td>Z (hold)</td><td>binoculars with a rangefinder (on foot)</td></tr>
       <tr><td>U</td><td>call your parked ship to land beside you (2 fuel)</td></tr>
       <tr><td>Y</td><td>deploy your rover (buy one at the suit outfitter); E to drive, WASD, E to get out</td></tr>
       <tr><td>V</td><td>first / third person camera</td></tr>

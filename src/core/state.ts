@@ -46,6 +46,8 @@ export interface GameState {
   grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
   /** Owns a planet rover (deployed with Y). */
   rover?: boolean;
+  /** Owned capital ship: name, the system it is parked in and where. It follows you on every warp. */
+  carrier?: { name: string; seed: number; system: number; pos: [number, number, number]; yaw: number };
   /** Final system of a plotted multi-jump route, if one is active. */
   routeTo?: number;
   /** Personal waypoint, dropped with K on a planet. */

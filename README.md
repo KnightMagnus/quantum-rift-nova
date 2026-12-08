@@ -42,6 +42,8 @@ npm run build    # static site in dist/
 - **Station crowd.** Walk up to anyone in a station and press E for a tip about the system or the game.
 - **Death.** Dying on foot leaves a third of your items (job cargo excepted) at the spot under a red beacon; walk back and press E to pick them up. Dying in space costs your trade cargo and some credits, and a station tows you in.
 - **Cells.** Fuel Cells load themselves when the ship's tank drops below 15% and refill 40% of it. Shield Cells fully recharge the suit when you press R without Lumite.
+- **Capital ship.** Any station ship broker sells a long-hull carrier for 60,000 cr. It jumps with you on every warp and parks near your arrival point, and you dock in its hangar like a station, with the same kiosks, trade terminal and walkable decks.
+- **Binoculars.** Hold Z on foot for 5x zoom with a rangefinder that names the block you are looking at.
 - **Ship recall.** U on foot calls your parked ship over to land a few steps away, for 2 fuel.
 - **Rover.** The suit outfitter sells a six-wheeled rover (2,400 cr). Press Y on any planet to deploy it beside you. It does 26 m/s, climbs small ledges, skims across water and needs no fuel.
 - **Mining tool.** The suit outfitter also sells five tool marks; each mines 30% faster and widens the scanner pulse by 6 m.
