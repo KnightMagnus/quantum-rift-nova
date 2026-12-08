@@ -1,6 +1,8 @@
 import { MissionTracker } from '../economy/missions';
 import { autoFuelCell, ITEM } from '../core/state';
 import { CargoPods, podLoot } from './cargoPods';
+import { derelictFor, derelictLayout, cacheId } from '../station/derelict';
+import { buildDerelictModel } from './derelictModel';
 import { plotRoute } from '../galaxy/route';
 import { corvetteActive } from '../ship/corvette';
 import { setFlag } from '../core/guide';
@@ -69,6 +71,8 @@ export class SpaceMode implements Mode {
   private tunnel = new WarpTunnel();
   private overlay: SpaceOverlay | null = null;
   private pods = new CargoPods();
+  private wreck: { info: { seed: number; pos: [number, number, number]; name: string }; group: THREE.Group; lights: THREE.Mesh[]; caches: number } | null = null;
+  private boardable = false;
   private target: TargetRef | null = null;
   private camOffset = new THREE.Vector3(0, 6, -20);
   private fireCd = 0;
@@ -123,6 +127,7 @@ export class SpaceMode implements Mode {
       this.beltShown = -1;
       this.clearNpcs();
       this.pods.clear();
+      this.setupWreck(sys);
       this.distress = null;
       this.wanted = false;
     }
@@ -245,6 +250,30 @@ export class SpaceMode implements Mode {
         if (!left) ctx.state.routeTo = undefined;
       }
     }
+  }
+
+  private setupWreck(sys: StarSystem) {
+    if (this.wreck) {
+      this.wreck.group.removeFromParent();
+      this.wreck.group.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.geometry.dispose();
+      });
+      this.wreck = null;
+    }
+    const info = derelictFor(this.ctx.state.galaxySeed, sys);
+    if (!info) return;
+    const m = buildDerelictModel(info.seed);
+    m.group.position.set(...info.pos);
+    m.group.rotation.set(0.2, (info.seed % 628) / 100, 0.1);
+    this.scene.add(m.group);
+    this.wreck = { info, group: m.group, lights: m.lights, caches: derelictLayout(info.seed).caches.length };
+  }
+
+  private wreckClean(): boolean {
+    const w = this.wreck;
+    if (!w) return false;
+    for (let i = 0; i < w.caches; i++) if (!this.ctx.state.sites?.[cacheId(w.info.seed, i)]) return false;
+    return true;
   }
 
   exit(): void {
@@ -1023,6 +1052,22 @@ export class SpaceMode implements Mode {
       this.locTimer = 0;
       this.saveLocation();
     }
+    // derelict freighter
+    this.boardable = false;
+    if (this.wreck) {
+      const w = this.wreck;
+      w.group.rotation.y += dt * 0.004;
+      const blink = Math.floor(st.time * 1.5) % 3 === 0;
+      for (const l of w.lights) l.visible = blink;
+      const d = sp.distanceTo(w.group.position);
+      this.boardable = flying && d < 260 && this.flight.speed() < DOCK_SPEED && !hostilesNear && dockable < 0;
+      if (this.boardable && input.pressed('KeyE')) {
+        this.flight.reset();
+        this.saveLocation();
+        ctx.switchMode({ mode: 'surface', kind: 'derelict', seed: w.info.seed, name: w.info.name, arrival: 'board' });
+        return;
+      }
+    }
     // drifting cargo pods
     const scooped = this.pods.update(dt, this.ship, this.shipRadius(), flying && !hostilesNear && dockable < 0 && !this.flight.pulsing);
     if (scooped !== null) this.scoopPod(scooped);
@@ -1400,6 +1445,7 @@ export class SpaceMode implements Mode {
       ctx.hud.prompt(`MINING ${goodName(r.a.ore).toUpperCase()}  ${'#'.repeat(Math.round(this.mineProgress * 10)).padEnd(10, '.')}`);
     } else if (this.phase === 'fly') {
       if (dockable >= 0) ctx.hud.prompt(`[E] Request docking: ${sys.stations[dockable].name}`);
+      else if (this.boardable) ctx.hud.prompt(`[E] Board the derelict ${this.wreck!.info.name}`);
       else if (hostilesNear && cargoUsed(st.inventory) > 0) ctx.hud.prompt('[X] Jettison cargo');
       else {
         // nearest station mouth guidance
@@ -1416,6 +1462,11 @@ export class SpaceMode implements Mode {
 
     // overlay
     const blips: Blip[] = [];
+    if (this.wreck) {
+      const d = this.wreck.group.position.distanceTo(sp);
+      const clean = this.wreckClean();
+      blips.push({ pos: this.wreck.group.position, color: '#c87a5a', label: d < 6000 ? `Derelict ${this.wreck.info.name}${clean ? ' (searched)' : ''} ${fmtD(d)}` : undefined, kind: 'station', mark: true });
+    }
     for (const p of this.pods.list) {
       const d = p.obj.position.distanceTo(sp);
       blips.push({ pos: p.obj.position, color: '#ffd27a', label: d < 2500 ? `Cargo pod ${fmtD(d)}` : undefined, kind: 'ship', mark: d < 2500 });

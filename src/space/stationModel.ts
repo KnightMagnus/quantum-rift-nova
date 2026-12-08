@@ -13,7 +13,7 @@ import { rockGeometry } from './asteroids';
 // Static parts are merged per material so a station is a handful of draw calls.
 
 let panelTex: THREE.CanvasTexture | null = null;
-function panelTexture(): THREE.CanvasTexture {
+export function panelTexture(): THREE.CanvasTexture {
   if (panelTex) return panelTex;
   const c = document.createElement('canvas');
   c.width = c.height = 16;

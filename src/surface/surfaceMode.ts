@@ -41,6 +41,7 @@ import { corvetteParams, corvetteKey, corvetteLayout, corvetteBlueprint, MODULES
 import { EXPEDITIONS, MAX_CREW, crewCost, expeditionReward, type ExpeditionKind } from '../economy/expeditions';
 import { PortalGate, portalSite, portalKey, portalArrival, WAKE_COST, type KnownPortal } from './portals';
 import { FishingLine, fishLiquid, biteDelay, catchFor, CAST_RANGE } from './fishing';
+import { derelictParams, derelictKey, derelictLayout, derelictLoot, cacheId } from '../station/derelict';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -142,7 +143,8 @@ export class SurfaceMode implements Mode {
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
-  private kind: 'body' | 'station' | 'ship' = 'body';
+  private kind: 'body' | 'station' | 'ship' | 'derelict' = 'body';
+  private wreck: { seed: number; name: string; airlock: [number, number, number]; caches: [number, number, number][] } | null = null;
   private index = 0; // body or station index
   private planet: PlanetParams | null = null;
   private stationP: StationParams | null = null;
@@ -187,6 +189,7 @@ export class SurfaceMode implements Mode {
   enter(args: ModeArgs) {
     if (args.mode !== 'surface') return;
     this.holdLocation = false;
+    this.wreck = null;
     const ctx = this.ctx;
     const sys = ctx.system();
     this.scene = new THREE.Scene();
@@ -212,6 +215,13 @@ export class SurfaceMode implements Mode {
       this.planet = null;
       this.terrain = null;
       key = corvetteKey(c);
+      this.world = new VoxelWorld(this.stationP, key, ctx.edits, 3);
+      worldUniforms.uCurve.value = 0;
+    } else if (args.kind === 'derelict') {
+      this.stationP = derelictParams(args.seed, args.name);
+      this.planet = null;
+      this.terrain = null;
+      key = derelictKey(args.seed);
       this.world = new VoxelWorld(this.stationP, key, ctx.edits, 3);
       worldUniforms.uCurve.value = 0;
     } else {
@@ -361,6 +371,17 @@ export class SurfaceMode implements Mode {
         this.shipPos.set(s[0] + 3, 0, s[1]);
         this.shipParked = true;
       }
+    } else if (args.kind === 'derelict') {
+      const L = derelictLayout(args.seed);
+      this.spawnX = L.spawn[0];
+      this.spawnZ = L.spawn[2];
+      this.player.pos.set(L.spawn[0], L.spawn[1], L.spawn[2]);
+      this.shipPos.set(0, -999, 0);
+      this.shipParked = true;
+      this.shipObj.visible = false;
+      this.wreck = { seed: args.seed, name: args.name, airlock: L.airlock, caches: L.caches };
+      audio.play('dock');
+      ctx.hud.toast(`BOARDED THE ${args.name.toUpperCase()} · no power, no crew · the airlock is behind you`, 'warn', 5000);
     } else if (args.kind === 'ship') {
       // inside your own ship: no parked ship mesh, spawn on the bridge
       const L = corvetteLayout(ctx.state.corvette!);
@@ -515,6 +536,11 @@ export class SurfaceMode implements Mode {
     worldUniforms.uTime.value = state.time;
     worldUniforms.uSunDir.value.copy(this.sky!.sunDir);
     worldUniforms.uHasSun.value = this.planet ? 1 : 0;
+    if (this.kind === 'derelict') {
+      // no power: night-level ambient, only the surviving lamps light the decks
+      worldUniforms.uHasSun.value = 1;
+      worldUniforms.uDaylight.value = 0.03;
+    }
     // props, ships and creatures: dim blue moonlight at night instead of a flat grey
     // three's Lambert divides by pi, so props need about twice the light to sit level with the voxels
     this.hemi.intensity = this.planet ? 0.2 + daylight * 2.0 : 2.6;
@@ -528,7 +554,7 @@ export class SurfaceMode implements Mode {
       this.loadTimer += dt;
       const x = this.inShip ? this.shipPos.x : this.spawnX,
         z = this.inShip ? this.shipPos.z : this.spawnZ;
-      ctx.hud.center(this.arrival === 'entry' ? 'ENTERING ATMOSPHERE' : this.kind === 'ship' ? '' : this.kind === 'station' ? 'DOCKING...' : 'LANDING...');
+      ctx.hud.center(this.arrival === 'entry' ? 'ENTERING ATMOSPHERE' : this.kind === 'ship' || this.kind === 'derelict' ? '' : this.kind === 'station' ? 'DOCKING...' : 'LANDING...');
       const ready = world.isMeshedAt(x, z) && world.isLoadedAt(this.shipPos.x, this.shipPos.z);
       if (this.inShip) {
         // entry: keep the ship gliding while terrain streams in
@@ -1109,6 +1135,25 @@ export class SurfaceMode implements Mode {
         audio.play('buy');
         this.openSuitShop();
       };
+  }
+
+  private lootCache(id: string, i: number, vault: boolean) {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const l = derelictLoot(this.wreck!.seed, i, vault);
+    st.sites = { ...(st.sites ?? {}), [id]: 'salvaged' };
+    st.credits += l.credits;
+    for (const [it, n] of l.items) st.inventory[it] = (st.inventory[it] ?? 0) + n;
+    this.hotbarDirty = true;
+    audio.play(vault ? 'levelup' : 'pickup');
+    const what = [`${l.credits} cr`, ...l.items.map(([it, n]) => `${n}× ${goodName(it)}`)].join(', ');
+    ctx.hud.toast(`${vault ? 'VAULT CRACKED' : 'CACHE'}: ${what}`, 'good', 5000);
+    const left = this.wreck!.caches.filter((_, k) => !st.sites![cacheId(this.wreck!.seed, k)]).length;
+    if (left === 0) {
+      st.stats.derelicts = (st.stats.derelicts ?? 0) + 1;
+      ctx.hud.toast(`THE ${this.wreck!.name.toUpperCase()} IS PICKED CLEAN`, 'info', 4000);
+    }
+    ctx.save();
   }
 
   /** X casts a line into nearby liquid; X again when the bobber dips reels the catch in. */
@@ -1703,7 +1748,23 @@ export class SurfaceMode implements Mode {
       const near = Math.hypot(dx, dz) < 4.5 && Math.abs(dy) < 4;
       const look = p.lookHit;
       const nearPt = (q: [number, number, number] | null, r: number) => !!q && Math.hypot(p.pos.x - q[0], p.pos.z - q[2]) < r && Math.abs(p.pos.y - q[1]) < 2;
-      if (this.kind === 'ship' && nearPt(this.helm, 1.8)) {
+      const cache = this.wreck ? this.wreck.caches.findIndex((c) => Math.hypot(p.pos.x - (c[0] + 0.5), p.pos.z - (c[2] + 0.5)) < 2 && Math.abs(p.pos.y - c[1]) < 2) : -1;
+      if (this.wreck && nearPt(this.wreck.airlock, 2.2)) {
+        prompt = '[E] Cycle the airlock and return to your ship';
+        if (E) {
+          audio.play('undock');
+          ctx.switchMode({ mode: 'space', from: 'load' });
+          return;
+        }
+      } else if (this.wreck && cache >= 0) {
+        const id = cacheId(this.wreck.seed, cache);
+        const vault = cache === this.wreck.caches.length - 1;
+        if (ctx.state.sites?.[id]) prompt = vault ? 'The vault is empty' : 'Empty. Someone got here first. (You.)';
+        else {
+          prompt = vault ? '[E] Force the vault' : '[E] Pry open the cargo cache';
+          if (E) this.lootCache(id, cache, vault);
+        }
+      } else if (this.kind === 'ship' && nearPt(this.helm, 1.8)) {
         prompt = '[E] Take the helm';
         if (E) {
           audio.play('click');
@@ -2288,7 +2349,7 @@ export class SurfaceMode implements Mode {
     }
     const lines = [
       `${sys.name.toUpperCase()}  [${FACTIONS[sys.faction].name}]`,
-      loc ? `${loc.name}  ·  ${loc.kind === 'moon' ? 'MOON' : loc.kind === 'ringworld' ? 'RINGWORLD' : 'PLANET'}  ·  ${loc.params.archetype}` : (this.kind === 'ship' ? ctx.state.corvette?.name : sys.stations[this.index]?.name) ?? 'STATION',
+      loc ? `${loc.name}  ·  ${loc.kind === 'moon' ? 'MOON' : loc.kind === 'ringworld' ? 'RINGWORLD' : 'PLANET'}  ·  ${loc.params.archetype}` : (this.kind === 'ship' ? ctx.state.corvette?.name : this.kind === 'derelict' ? `${this.wreck?.name} (derelict)` : sys.stations[this.index]?.name) ?? 'STATION',
       biome ? `BIOME ${biome}` : '',
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
@@ -2340,7 +2401,7 @@ export class SurfaceMode implements Mode {
     const w = this.weather;
     const right = [
       `${st.credits.toLocaleString()} CR`,
-      this.pressurised && !this.inShip ? 'ATMOSPHERE PRESSURISED' : w ? `WEATHER ${WEATHER_LABEL[w.kind]}${w.auroraActive ? ' + AURORA' : ''}` : 'PRESSURISED',
+      this.pressurised && !this.inShip ? 'ATMOSPHERE PRESSURISED' : w ? `WEATHER ${WEATHER_LABEL[w.kind]}${w.auroraActive ? ' + AURORA' : ''}` : this.kind === 'derelict' ? 'NO POWER  ·  EMERGENCY AIR' : 'PRESSURISED',
       this.inShip ? 'HAZARD SHIELDED (SHIP)' : this.hazard.kind !== 'none' ? `HAZARD ${this.hazard.kind.toUpperCase()} ${Math.round(this.hazard.level * 100)}%${this.sheltered ? ' (SHELTER)' : ''}` : 'HAZARD NONE',
       this.inShip ? `SPEED ${Math.round(this.shipVel.length())}  FUEL ${Math.round(st.shipFuel)}` : `[F] SCAN  [TAB] BUILD  [B] BASES  [H] HELP`,
     ];
@@ -2364,7 +2425,7 @@ export class SurfaceMode implements Mode {
 
   private saveLocation() {
     // inside the corvette the saved spot stays the ship's place in space
-    if (this.holdLocation || this.kind === 'ship') return;
+    if (this.holdLocation || this.kind === 'ship' || this.kind === 'derelict') return;
     const st = this.ctx.state;
     const p = this.player;
     if (!p || this.phase === 'loading') return;

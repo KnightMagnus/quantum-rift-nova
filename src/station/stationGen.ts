@@ -3,6 +3,7 @@ import { B } from '../core/blocks';
 import { Rng, hash32 } from '../core/rng';
 import type { StationInfo, StarSystem, Economy, StationArchetype } from '../core/universe';
 import { buildCorvette, type CorvetteState } from '../ship/corvette';
+import { buildDerelict } from './derelict';
 
 // Procedural station interiors: a grid of room modules joined by corridors, built as a bounded voxel world.
 // The plan (which room goes where) is cheap and pure, so the layout can be queried without generating chunks.
@@ -497,6 +498,8 @@ export class StationGen {
     // walkable ships reuse the bounded-world plumbing with their own builder
     const corvette = (this.p as StationParams & { corvette?: CorvetteState }).corvette;
     if (this.p.archetype === 'corvette' && corvette) return buildCorvette(corvette);
+    const derelict = (this.p as StationParams & { derelict?: number }).derelict;
+    if (this.p.archetype === 'derelict' && derelict !== undefined) return buildDerelict(derelict);
     const W = this.W;
     const vox = new Uint8Array(W * W * HEIGHT);
     const at = (x: number, y: number, z: number) => (y * W + z) * W + x;
