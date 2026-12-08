@@ -175,6 +175,43 @@ class AudioSys {
     a.play().catch(() => {});
   }
 
+  // ---- synthesised wind: looped noise through a wandering band-pass, louder in storms and up high ----
+  private wind: { gain: GainNode; filter: BiquadFilterNode } | null = null;
+  private windT = 0;
+  /** level 0..1 (0 silences it). Call every frame on planets; call with 0 when leaving. */
+  setWind(level: number, dt = 0.016) {
+    if (!this.ctx) return;
+    if (!this.wind) {
+      if (level <= 0) return;
+      const len = this.ctx.sampleRate * 2;
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      let b = 0;
+      for (let i = 0; i < len; i++) {
+        b = 0.97 * b + 0.03 * (Math.random() * 2 - 1); // soften white noise toward brown
+        d[i] = b * 3;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 400;
+      filter.Q.value = 0.8;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(filter).connect(gain).connect(this.master);
+      src.start();
+      this.wind = { gain, filter };
+    }
+    this.windT += dt;
+    const gust = 0.75 + 0.25 * Math.sin(this.windT * 0.7) * Math.sin(this.windT * 0.23 + 1);
+    const target = this.muted ? 0 : Math.max(0, Math.min(1, level)) * 0.5 * gust;
+    const g = this.wind.gain.gain;
+    g.value += (target - g.value) * Math.min(1, dt * 2);
+    this.wind.filter.frequency.value = 260 + 420 * gust + 300 * level;
+  }
+
   /** Apply new volumes from the settings menu. */
   setVolumes(fx: number, music: number) {
     this.volume = fx;

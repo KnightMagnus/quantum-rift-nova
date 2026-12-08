@@ -106,4 +106,6 @@ CI runs the type check, the unit tests, a production build and the browser smoke
 
 ## Audio
 
+Wind is synthesised in the browser: a breeze on every planet that picks up with altitude and in storms, and drops when you shelter or sit in the ship.
+
 The sound effects, ambient loops and the five radio stations come from Quantum Rift 1. Sound cues load from `public/audio/sfx/`, the radio from `public/audio/radio/<station>/`. N cycles the radio (off, then each station); M mutes everything. When a cue's file is missing the game plays a small synthesized blip instead.

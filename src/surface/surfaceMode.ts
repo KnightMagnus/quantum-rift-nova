@@ -340,6 +340,7 @@ export class SurfaceMode implements Mode {
 
   exit() {
     this.saveLocation();
+    audio.setWind(0, 1);
     this.life?.dispose();
     this.life = null;
     this.player?.body.dispose();
@@ -503,6 +504,15 @@ export class SurfaceMode implements Mode {
     const fp = this.inShip ? this.shipPos : player.pos;
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
+    if (this.kind === 'body') {
+      // wind: a breeze everywhere, stronger with altitude and in rough weather, muffled indoors and in the ship
+      const g = this.world!.surfaceY(fp.x, fp.z);
+      const alt = g > 0 ? Math.max(0, fp.y - g) : 0;
+      const w = this.weather;
+      const rough = w && ['storm', 'blizzard', 'dust', 'ash', 'acid'].includes(w.kind) ? w.intensity : 0;
+      const lvl = (0.18 + Math.min(0.35, alt / 120) + rough * 0.6) * (this.sheltered ? 0.3 : 1) * (this.inShip ? 0.25 : 1);
+      audio.setWind(lvl, dt);
+    }
     this.lmTimer -= dt;
     if (this.lmTimer <= 0 && this.terrain && this.planet && !this.inShip) {
       this.lmTimer = 0.5;
