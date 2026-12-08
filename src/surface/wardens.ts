@@ -139,7 +139,7 @@ export class Wardens {
    * Steer drones and bolts. aim: the player's beam (origin, dir) while mining, else null.
    * Returns damage dealt to the player this frame and drones destroyed (positions) for loot.
    */
-  update(dt: number, player: THREE.Vector3, hidden: boolean, aim: { o: THREE.Vector3; d: THREE.Vector3 } | null, groundAt: (x: number, z: number) => number) {
+  update(dt: number, player: THREE.Vector3, hidden: boolean, aim: { o: THREE.Vector3; d: THREE.Vector3 } | null, groundAt: (x: number, z: number) => number, solidAt?: (x: number, y: number, z: number) => boolean) {
     let hurt = 0;
     const killed: THREE.Vector3[] = [];
     if (!this.alerted) {
@@ -194,7 +194,9 @@ export class Wardens {
       const b = this.bolts[i];
       b.life -= dt;
       b.mesh.position.addScaledVector(b.vel, dt);
-      if (b.mesh.position.distanceTo(target) < 0.9 && !hidden) {
+      // bolts stop at walls and hillsides: cover works
+      if (solidAt?.(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z)) b.life = 0;
+      else if (b.mesh.position.distanceTo(target) < 0.9 && !hidden) {
         hurt += BOLT_DAMAGE;
         b.life = 0;
       }
