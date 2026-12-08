@@ -4,7 +4,7 @@ import { FACTIONS } from '../core/universe';
 import { shipStats } from '../integration';
 import { cargoCapacity, cargoUsed, type GoodKind } from './goods';
 import type { MarketSite } from './market';
-import { buy, haveCount, marketGoods, marketSite, quote, refuel, refuelQuote, repOf, repair, repairQuote, sell, tradeRefusal } from './market';
+import { buy, haveCount, jobCargo, marketGoods, marketSite, quote, refuel, refuelQuote, repOf, repair, repairQuote, sell, tradeRefusal } from './market';
 
 // Station trade terminal: one table, buy/sell in 1/10/all, refuel and repair. Re-renders after every action.
 
@@ -45,16 +45,16 @@ export function openTradePanel(ctx: GameCtx, station: number | MarketSite) {
     const rq = repairQuote(st, site);
     const rows = marketGoods(site)
       .filter((g) => tab === 'all' || g.kind === tab)
-      .map((g) => ({ g, q: quote(st, site, g.id), have: haveCount(st, g.id) }))
+      .map((g) => ({ g, q: quote(st, site, g.id), have: haveCount(st, g.id), job: jobCargo(st, g.id) }))
       .filter(({ g, q, have }) => have > 0 || q.stock > 0 || g.kind === 'trade')
-      .map(({ g, q, have }) => {
+      .map(({ g, q, have, job }) => {
         const dis = (b: boolean) => (b ? '' : ' disabled');
         const stock = q.stock >= 999 ? '&infin;' : String(q.stock);
         return `<tr title="${g.desc ?? ''}">
           <td>${g.name}${g.cargo ? ' <span class="muted">[c]</span>' : ''}</td>
-          <td class="cy">${q.buy}</td><td class="good">${q.sell}</td><td>${stock}</td><td>${have || '<span class="muted">0</span>'}</td>
+          <td class="cy">${q.buy}</td><td class="good">${q.sell}</td><td>${stock}</td><td>${have || '<span class="muted">0</span>'}${job ? ` <span class="muted">(${Math.min(job, have)} job)</span>` : ''}</td>
           <td style="white-space:nowrap"><button data-a="b" data-id="${g.id}" data-n="1"${dis(q.canBuy)}>B1</button><button data-a="b" data-id="${g.id}" data-n="10"${dis(q.canBuy)}>B10</button><button data-a="b" data-id="${g.id}" data-n="max"${dis(q.canBuy)}>MAX</button></td>
-          <td style="white-space:nowrap"><button data-a="s" data-id="${g.id}" data-n="1"${dis(q.canSell && have > 0)}>S1</button><button data-a="s" data-id="${g.id}" data-n="10"${dis(q.canSell && have > 0)}>S10</button><button data-a="s" data-id="${g.id}" data-n="all"${dis(q.canSell && have > 0)}>ALL</button></td>
+          <td style="white-space:nowrap"><button data-a="s" data-id="${g.id}" data-n="1"${dis(q.canSell && have > job)}>S1</button><button data-a="s" data-id="${g.id}" data-n="10"${dis(q.canSell && have > job)}>S10</button><button data-a="s" data-id="${g.id}" data-n="all"${dis(q.canSell && have > job)}>ALL</button></td>
         </tr>`;
       })
       .join('');
