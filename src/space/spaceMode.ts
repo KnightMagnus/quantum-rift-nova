@@ -576,11 +576,14 @@ export class SpaceMode implements Mode {
 
       if (tgt) {
         const d = n.obj.position.distanceTo(tgt);
-        // close in, then circle-strafe
+        // strafing runs: dive at the target firing, overshoot, swing out, come back.
+        // (a fixed circle-strafe settled into an orbit that never faced a slow target, so it never fired)
         const orbit = _v.subVectors(n.obj.position, tgt).normalize();
         const side = _v2.crossVectors(orbit, new THREE.Vector3(0, 1, 0)).normalize();
+        if (d < 160) n.breakOff = true;
+        else if (d > 650) n.breakOff = false;
         const goal = _n.copy(tgt);
-        if (d < 260) goal.addScaledVector(side, 180).addScaledVector(orbit, 120);
+        if (n.breakOff) goal.addScaledVector(orbit, 700).addScaledVector(side, 250);
         steer(n, goal, d > 900 ? n.speed * 3 : n.speed * 1.3, dt);
         // shoot
         if (n.firepower > 0 && d < 750 && n.cooldown <= 0) {
