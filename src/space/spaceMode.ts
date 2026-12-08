@@ -799,7 +799,11 @@ export class SpaceMode implements Mode {
         blockReason = 'MASS LOCK: ' + bv.body.name.toUpperCase();
       }
       if (d < r * 4) this.discover(`planet:${st.galaxySeed}:${view.sys.id}:${bv.body.index}`, 'planet', bv.body.name, bv.body.glitch || bv.body.kind === 'ringworld' ? 400 : 60 + Math.round(bv.body.radius * 0.5));
-      if (flying && d < r * 1.15) this.beginEntry(bv.body.index);
+      // start the entry burn early enough that a fast dive is braked well above the surface
+      if (flying) {
+        const inward = -this.flight.velocity.dot(_v.subVectors(sp, bv.group.position).normalize());
+        if (d < r * 1.15 + Math.max(0, inward) * 0.25) this.beginEntry(bv.body.index);
+      }
     }
     let dockable = -1;
     for (const sv of view.stations) {
@@ -846,7 +850,10 @@ export class SpaceMode implements Mode {
 
     // ---- flight ----
     if (flying || this.phase === 'entry') {
-      if (!panel) this.flight.update(dt, input, this.ship, { env: 'space', canPulse });
+      // during entry the burn owns the ship: updateEntry moves it
+      if (this.phase === 'entry') {
+        /* no player control */
+      } else if (!panel) this.flight.update(dt, input, this.ship, { env: 'space', canPulse });
       else this.ship.position.addScaledVector(this.flight.velocity, dt);
       for (const e of this.flight.events) {
         if (e === 'pulse-start') audio.play('jump', 0.5, 1.4);
@@ -1134,9 +1141,37 @@ export class SpaceMode implements Mode {
     fx.tintAmt = 0.3 + k * 0.5;
     const b = this.phaseData.body!;
     const bv = this.view!.bodies[b];
-    // pull the ship down toward the surface
-    _v.subVectors(bv.group.position, this.ship.position).normalize();
-    this.ship.position.addScaledVector(_v, dt * 20);
+    const sp = this.ship.position;
+    const r = bv.body.radius;
+    const up = _n.subVectors(sp, bv.group.position).normalize();
+    // air braking: bleed speed hard, then glide down at a shallow angle
+    const vel = this.flight.velocity;
+    vel.multiplyScalar(Math.exp(-3 * dt));
+    const inward = -vel.dot(up);
+    const maxSink = 18 + 30 * (1 - k);
+    if (inward > maxSink) vel.addScaledVector(up, inward - maxSink);
+    if (vel.lengthSq() < 30 * 30) {
+      // keep some forward glide so the view keeps moving
+      const tan = _v2.copy(vel).addScaledVector(up, -vel.dot(up));
+      if (tan.lengthSq() < 1) tan.set(1, 0, 0).addScaledVector(up, -up.x);
+      vel.addScaledVector(tan.normalize(), 30 * dt * 3);
+      vel.addScaledVector(up, -12 * dt);
+    }
+    sp.addScaledVector(vel, dt);
+    // never sink into the planet mesh: the surface view takes over well above it
+    const floor = r * 1.05;
+    const d = sp.distanceTo(bv.group.position);
+    if (d < floor) {
+      sp.copy(bv.group.position).addScaledVector(up, floor);
+      const into = vel.dot(up);
+      if (into < 0) vel.addScaledVector(up, -into);
+    }
+    // nose follows the glide path
+    if (vel.lengthSq() > 1) {
+      _m.lookAt(_v.copy(sp).add(vel), sp, up);
+      _q.setFromRotationMatrix(_m);
+      this.ship.quaternion.slerp(_q, Math.min(1, dt * 3));
+    }
     if (k >= 1) {
       const [u, v] = this.view!.entryUV(b, this.ship.position);
       this.ctx.switchMode({ mode: 'surface', kind: 'body', body: b, arrival: 'entry', u, v });
