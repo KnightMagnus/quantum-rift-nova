@@ -1,5 +1,6 @@
 import { MissionTracker } from '../economy/missions';
 import { autoFuelCell, ITEM } from '../core/state';
+import { CargoPods, podLoot } from './cargoPods';
 import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
@@ -29,6 +30,7 @@ type TargetRef = { kind: 'body'; index: number } | { kind: 'station'; index: num
 const PLAYER_BOLT_SPEED = 900;
 const NPC_BOLT_SPEED = 650;
 const DOCK_RANGE = 60;
+const fmtD = (d: number) => (d >= 10000 ? (d / 1000).toFixed(1) + 'k' : Math.round(d).toString()) + 'u';
 const DOCK_SPEED = 30;
 const GM_BLACKHOLE = 6e6;
 const MINE_RANGE = 260;
@@ -64,6 +66,7 @@ export class SpaceMode implements Mode {
   private dust = new Dust();
   private tunnel = new WarpTunnel();
   private overlay: SpaceOverlay | null = null;
+  private pods = new CargoPods();
   private target: TargetRef | null = null;
   private camOffset = new THREE.Vector3(0, 6, -20);
   private fireCd = 0;
@@ -73,6 +76,8 @@ export class SpaceMode implements Mode {
   private time = 0; // local clock for timers
   private noGunsShown = false;
   private hailedShown = 0;
+  private distress: { id: number; pirates: number[]; t: number } | null = null;
+  private distressTimer = 120;
   private locTimer = 0;
   private lowShieldWarned = false;
   // mining
@@ -87,7 +92,7 @@ export class SpaceMode implements Mode {
 
   constructor(private ctx: GameCtx) {
     this.scene.background = new THREE.Color(0x030208);
-    this.scene.add(this.ship, this.bolts.group, this.particles.group, this.dust.points, this.tunnel.lines);
+    this.scene.add(this.ship, this.bolts.group, this.particles.group, this.dust.points, this.tunnel.lines, this.pods.root);
     // mining beam: a few jittering segments from the nose to the rock
     const bg = new THREE.BufferGeometry();
     bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * 3 * 2), 3));
@@ -112,6 +117,8 @@ export class SpaceMode implements Mode {
       (this.dust.points.material as THREE.PointsMaterial).color.setHex(this.view.dustColor);
       this.beltShown = -1;
       this.clearNpcs();
+      this.pods.clear();
+      this.distress = null;
       this.wanted = false;
     }
     this.rebuildShip();
@@ -283,6 +290,26 @@ export class SpaceMode implements Mode {
 
   // ---------------------------------------------------------------- traffic
 
+  private scoopPod(seed: number) {
+    const st = this.ctx.state;
+    const loot = podLoot(seed, cargoCapacity(this.stats.cargo) - cargoUsed(st.inventory));
+    const parts: string[] = [];
+    for (const [id, n] of loot.goods) {
+      st.inventory[id] = (st.inventory[id] ?? 0) + n;
+      parts.push(`${n} ${goodName(id)}`);
+    }
+    if (loot.cells) {
+      st.inventory[ITEM.FUEL_CELL] = (st.inventory[ITEM.FUEL_CELL] ?? 0) + loot.cells;
+      parts.push(`${loot.cells} Fuel Cell`);
+    }
+    if (loot.credits) {
+      st.credits += loot.credits;
+      parts.push(`${loot.credits} cr`);
+    }
+    audio.play('pickup');
+    this.ctx.hud.toast(`CARGO POD SCOOPED  ${parts.join(', ')}`, 'good');
+  }
+
   private clearNpcs() {
     for (const n of this.npcs) disposeNpc(n);
     this.npcs = [];
@@ -358,6 +385,65 @@ export class SpaceMode implements Mode {
     }
   }
 
+  /** Distress calls: a stalled trader under pirate attack. Save it for a reward. */
+  private updateDistress(dt: number, hostilesNear: boolean) {
+    const sys = this.view!.sys;
+    const sp = this.ship.position;
+    const d = this.distress;
+    if (!d) {
+      if (this.phase !== 'fly' || hostilesNear || this.flight.pulsing) return;
+      this.distressTimer -= dt;
+      if (this.distressTimer > 0) return;
+      this.distressTimer = 200 + Math.random() * 250;
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.ship.quaternion);
+      const side = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+      const at = sp.clone().addScaledVector(fwd, 1900 + Math.random() * 400).addScaledVector(side, (Math.random() - 0.5) * 1200);
+      const t = this.addNpc('trader', sys.faction);
+      t.distress = true;
+      t.obj.position.copy(at);
+      t.vel.set(0, 0, 0);
+      t.hullMax = t.hull = t.hull * 3;
+      t.shieldMax = t.shield = t.shield * 2;
+      const pirates: number[] = [];
+      const count = 1 + Math.floor(Math.random() * (1 + sys.danger * 1.5));
+      for (let i = 0; i < count; i++) {
+        const p = this.addNpc('pirate', 3);
+        p.obj.position.copy(at).add(_v.set(Math.random() - 0.5, (Math.random() - 0.5) * 0.4, Math.random() - 0.5).setLength(320));
+        p.obj.lookAt(at);
+        p.target = t.id;
+        pirates.push(p.id);
+      }
+      this.distress = { id: t.id, pirates, t: 0 };
+      audio.play('hail');
+      this.ctx.hud.toast(`DISTRESS CALL · ${t.name.toUpperCase()}: "Pirates! Anyone out there, please!"  · ${fmtD(at.distanceTo(sp))}`, 'warn', 6000);
+      return;
+    }
+    d.t += dt;
+    const trader = this.npcById(d.id);
+    if (!trader) {
+      this.distress = null;
+      this.ctx.hud.toast('DISTRESS SIGNAL LOST', 'warn', 3000);
+      return;
+    }
+    const left = d.pirates.filter((id) => this.npcById(id)).length;
+    if (left === 0) {
+      trader.distress = false;
+      this.distress = null;
+      if (trader.obj.position.distanceTo(sp) < 3500) {
+        const reward = Math.round(250 + sys.danger * 500);
+        this.ctx.state.credits += reward;
+        this.changeRep(sys.faction, 5);
+        audio.play('quest');
+        this.ctx.hud.toast(`${trader.name.toUpperCase()}: "We owe you one, pilot." +${reward} cr, reputation up`, 'good', 5000);
+      }
+      return;
+    }
+    if (d.t > 300) {
+      trader.distress = false;
+      this.distress = null;
+    }
+  }
+
   private npcById(id: number): Npc | undefined {
     return this.npcs.find((n) => n.id === id && !n.dead);
   }
@@ -379,6 +465,12 @@ export class SpaceMode implements Mode {
       const dPlayer = n.obj.position.distanceTo(pp);
 
       if (n.role === 'trader') {
+        if (n.distress) {
+          n.vel.multiplyScalar(Math.max(0, 1 - dt));
+          n.obj.position.addScaledVector(n.vel, dt);
+          n.obj.rotateZ(dt * 0.2);
+          continue;
+        }
         if (n.fleeing > 0) {
           n.fleeing -= dt;
           _v.subVectors(n.obj.position, pp).normalize().multiplyScalar(500).add(n.obj.position);
@@ -707,7 +799,11 @@ export class SpaceMode implements Mode {
         blockReason = 'MASS LOCK: ' + bv.body.name.toUpperCase();
       }
       if (d < r * 4) this.discover(`planet:${st.galaxySeed}:${view.sys.id}:${bv.body.index}`, 'planet', bv.body.name, bv.body.glitch || bv.body.kind === 'ringworld' ? 400 : 60 + Math.round(bv.body.radius * 0.5));
-      if (flying && d < r * 1.15) this.beginEntry(bv.body.index);
+      // start the entry burn early enough that a fast dive is braked well above the surface
+      if (flying) {
+        const inward = -this.flight.velocity.dot(_v.subVectors(sp, bv.group.position).normalize());
+        if (d < r * 1.15 + Math.max(0, inward) * 0.25) this.beginEntry(bv.body.index);
+      }
     }
     let dockable = -1;
     for (const sv of view.stations) {
@@ -754,7 +850,10 @@ export class SpaceMode implements Mode {
 
     // ---- flight ----
     if (flying || this.phase === 'entry') {
-      if (!panel) this.flight.update(dt, input, this.ship, { env: 'space', canPulse });
+      // during entry the burn owns the ship: updateEntry moves it
+      if (this.phase === 'entry') {
+        /* no player control */
+      } else if (!panel) this.flight.update(dt, input, this.ship, { env: 'space', canPulse });
       else this.ship.position.addScaledVector(this.flight.velocity, dt);
       for (const e of this.flight.events) {
         if (e === 'pulse-start') audio.play('jump', 0.5, 1.4);
@@ -862,6 +961,7 @@ export class SpaceMode implements Mode {
       if (this.shield > this.stats.shield * 0.5) this.lowShieldWarned = false;
     }
     this.updateNpcs(dt);
+    this.updateDistress(dt, hostilesNear);
     this.bolts.update(dt, (b, from) => this.boltHit(b, from));
     this.particles.update(dt);
     this.dust.update(sp, speed);
@@ -877,6 +977,10 @@ export class SpaceMode implements Mode {
       this.locTimer = 0;
       this.saveLocation();
     }
+    // drifting cargo pods
+    const scooped = this.pods.update(dt, this.ship, this.shipRadius(), flying && !hostilesNear && dockable < 0 && !this.flight.pulsing);
+    if (scooped !== null) this.scoopPod(scooped);
+
     this.drawHud(dockable, blockReason, hostilesNear);
   }
 
@@ -1037,9 +1141,37 @@ export class SpaceMode implements Mode {
     fx.tintAmt = 0.3 + k * 0.5;
     const b = this.phaseData.body!;
     const bv = this.view!.bodies[b];
-    // pull the ship down toward the surface
-    _v.subVectors(bv.group.position, this.ship.position).normalize();
-    this.ship.position.addScaledVector(_v, dt * 20);
+    const sp = this.ship.position;
+    const r = bv.body.radius;
+    const up = _n.subVectors(sp, bv.group.position).normalize();
+    // air braking: bleed speed hard, then glide down at a shallow angle
+    const vel = this.flight.velocity;
+    vel.multiplyScalar(Math.exp(-3 * dt));
+    const inward = -vel.dot(up);
+    const maxSink = 18 + 30 * (1 - k);
+    if (inward > maxSink) vel.addScaledVector(up, inward - maxSink);
+    if (vel.lengthSq() < 30 * 30) {
+      // keep some forward glide so the view keeps moving
+      const tan = _v2.copy(vel).addScaledVector(up, -vel.dot(up));
+      if (tan.lengthSq() < 1) tan.set(1, 0, 0).addScaledVector(up, -up.x);
+      vel.addScaledVector(tan.normalize(), 30 * dt * 3);
+      vel.addScaledVector(up, -12 * dt);
+    }
+    sp.addScaledVector(vel, dt);
+    // never sink into the planet mesh: the surface view takes over well above it
+    const floor = r * 1.05;
+    const d = sp.distanceTo(bv.group.position);
+    if (d < floor) {
+      sp.copy(bv.group.position).addScaledVector(up, floor);
+      const into = vel.dot(up);
+      if (into < 0) vel.addScaledVector(up, -into);
+    }
+    // nose follows the glide path
+    if (vel.lengthSq() > 1) {
+      _m.lookAt(_v.copy(sp).add(vel), sp, up);
+      _q.setFromRotationMatrix(_m);
+      this.ship.quaternion.slerp(_q, Math.min(1, dt * 3));
+    }
     if (k >= 1) {
       const [u, v] = this.view!.entryUV(b, this.ship.position);
       this.ctx.switchMode({ mode: 'surface', kind: 'body', body: b, arrival: 'entry', u, v });
@@ -1173,7 +1305,6 @@ export class SpaceMode implements Mode {
     const sp = this.ship.position;
     const mode = this.flight.mode();
     const modeLabel = st.shipFuel <= 0 ? 'LIMP' : mode === 'pulse' ? 'PULSE' : mode === 'spooling' ? `SPOOL ${Math.round(this.flight.pulseCharge * 100)}%` : mode === 'boost' ? 'BOOST' : 'THRUST';
-    const fmtD = (d: number) => (d >= 10000 ? (d / 1000).toFixed(1) + 'k' : Math.round(d).toString()) + 'u';
     const cap = cargoCapacity(this.stats.cargo);
     for (const t of this.jobs.check(st)) ctx.hud.toast(`JOB READY: ${t.toUpperCase()}. HAND IT IN AT A CANTINA.`, 'good', 4500);
     ctx.hud.setLeft(
@@ -1239,6 +1370,10 @@ export class SpaceMode implements Mode {
 
     // overlay
     const blips: Blip[] = [];
+    for (const p of this.pods.list) {
+      const d = p.obj.position.distanceTo(sp);
+      blips.push({ pos: p.obj.position, color: '#ffd27a', label: d < 2500 ? `Cargo pod ${fmtD(d)}` : undefined, kind: 'ship', mark: d < 2500 });
+    }
     // labels only for the target and things close enough to matter, so the view stays readable
     v.bodies.forEach((bv) => {
       const d = sp.distanceTo(bv.group.position) - bv.body.radius;
@@ -1261,6 +1396,10 @@ export class SpaceMode implements Mode {
       const hostile = n.hostileToPlayer && !n.satisfied;
       const color = hostile ? '#ff4f4f' : n.role === 'police' ? '#5ae8ff' : '#e8d8b0';
       const d = n.obj.position.distanceTo(sp);
+      if (n.distress) {
+        blips.push({ pos: n.obj.position, color: '#ffa040', label: `DISTRESS ${n.name} ${fmtD(d)}`, kind: 'ship', mark: true, selected: this.sameTarget(t, { kind: 'npc', id: n.id }) });
+        continue;
+      }
       blips.push({ pos: n.obj.position, color, label: n.name, kind: 'ship', mark: d < 2500, hostile, selected: this.sameTarget(t, { kind: 'npc', id: n.id }) });
     }
     this.overlay?.draw(this.camera, this.ship, blips, 3000, { lead, warn: v.isBlackHole && sp.length() < sys.starRadius * 12 ? 'GRAVITY WELL' : hostilesNear ? 'HOSTILES' : undefined });
