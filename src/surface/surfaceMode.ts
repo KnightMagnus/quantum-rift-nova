@@ -121,6 +121,8 @@ export class SurfaceMode implements Mode {
   private lmTimer = 0;
   private rover: Rover | null = null;
   private driving = false;
+  private riding = false;
+  private saddle = new THREE.Vector3();
   private jobs = new MissionTracker();
   private graveMesh: THREE.Mesh | null = null;
   private wayMesh: THREE.Mesh | null = null;
@@ -420,6 +422,7 @@ export class SurfaceMode implements Mode {
     this.rover?.dispose();
     this.rover = null;
     this.driving = false;
+    this.riding = false;
     this.graveMesh = null;
     this.wayMesh = null;
     this.recall = null;
@@ -561,8 +564,24 @@ export class SurfaceMode implements Mode {
       return;
     }
 
-    player.frozen = this.inShip || this.driving;
-    if (this.driving && this.rover) {
+    player.frozen = this.inShip || this.driving || this.riding;
+    if (this.riding) {
+      const inp = ctx.input;
+      const free = !ctx.hud.panelOpen;
+      const f = (inp.down('KeyW') ? 1 : 0) - (inp.down('KeyS') ? 1 : 0),
+        rgt = (inp.down('KeyD') ? 1 : 0) - (inp.down('KeyA') ? 1 : 0);
+      const y = player.yaw;
+      const dx = free ? -Math.sin(y) * f + Math.cos(y) * rgt : 0,
+        dz = free ? -Math.cos(y) * f - Math.sin(y) * rgt : 0;
+      const seat = this.fauna?.ride?.(dx, dz, free && (inp.down('ShiftLeft') || inp.down('ShiftRight')), this.saddle);
+      if (!seat) this.riding = false;
+      else {
+        player.pos.copy(seat);
+        player.vel.set(0, 0, 0);
+      }
+      this.environment(dt);
+      player.update(dt, free);
+    } else if (this.driving && this.rover) {
       this.rover.update(dt, this.world!, ctx.hud.panelOpen ? null : ctx.input);
       player.pos.set(this.rover.pos.x, this.rover.pos.y + 1, this.rover.pos.z);
       player.vel.set(0, 0, 0);
@@ -664,6 +683,7 @@ export class SurfaceMode implements Mode {
     }
     if (this.kind === 'body' && !ctx.hud.panelOpen && ctx.input.pressed('KeyK')) this.toggleWaypoint();
     if (this.kind === 'body' && !this.inShip && !this.driving && !ctx.hud.panelOpen && ctx.input.pressed('KeyU')) this.callShip();
+    if (this.kind === 'body' && !this.inShip && !this.driving && !this.riding && !ctx.hud.panelOpen && ctx.input.pressed('KeyG')) this.feedCreature();
     if (ctx.input.pressed('KeyB')) {
       if (ctx.hud.panelOpen) ctx.hud.closePanel();
       else this.openBasesPanel();
@@ -1293,6 +1313,10 @@ export class SurfaceMode implements Mode {
   private die(reason: string) {
     if (this.dead > 0) return;
     this.dead = 2.5;
+    if (this.riding) {
+      this.riding = false;
+      this.fauna?.dismount?.();
+    }
     this.ctx.hud.center(reason, true);
     audio.play('explode');
     const st = this.ctx.state;
@@ -1476,6 +1500,19 @@ export class SurfaceMode implements Mode {
       } else if (this.kind === 'ship' && nearPt(this.bay, 2.2)) {
         prompt = '[E] Module bay';
         if (E) this.openModuleBay();
+      } else if (this.riding) {
+        prompt = `Riding ${this.fauna?.companionName ?? ''}  ·  WASD, Shift to gallop  ·  [E] Dismount`;
+        if (E) {
+          this.riding = false;
+          this.fauna?.dismount?.();
+          p.dropTo(p.pos.x + 1.5, p.pos.z, p.pos.y + 3);
+        }
+      } else if (this.kind === 'body' && !this.inShip && !this.driving && this.fauna?.mountable?.(p.pos) && this.lookingAtCompanion()) {
+        prompt = `[E] Ride ${this.fauna.companionName}`;
+        if (E) {
+          this.riding = true;
+          audio.play('click');
+        }
       } else if (this.driving && this.rover) {
         prompt = `[E] Get out  ·  ${Math.round(Math.abs(this.rover.speed))} m/s`;
         if (E) this.leaveRover();
@@ -1756,6 +1793,47 @@ export class SurfaceMode implements Mode {
     let txt = 'RANGE  ---';
     if (hit) txt = `${Math.round(hit.dist)} m · ${blockLabel(hit.block).toUpperCase()}`;
     ctx.hud.center(txt);
+  }
+
+  /** Facing your companion (within about 40 degrees), so E means "ride" and not something else. */
+  private lookingAtCompanion(): boolean {
+    const p = this.player!;
+    const c = this.fauna?.companionPos;
+    if (!c) return false;
+    const f = p.forward();
+    const dx = c.x - p.pos.x,
+      dz = c.z - p.pos.z;
+    const l = Math.hypot(dx, dz) || 1;
+    return (f.x * dx + f.z * dz) / (Math.hypot(f.x, f.z) * l || 1) > 0.75;
+  }
+
+  /** G: feed the creature you are looking at. A fed creature follows you; a big one can be ridden. */
+  private feedCreature() {
+    const ctx = this.ctx;
+    const p = this.player!;
+    const t = this.fauna?.feedTarget?.(p.eye, p.forward(), 5);
+    if (!t) {
+      ctx.hud.toast('Look at a creature within a few steps to feed it', 'info');
+      return;
+    }
+    if (t.tamed) {
+      ctx.hud.toast(`${t.name} is already your companion${t.rideable ? ' · [E] to ride' : ''}`, 'info');
+      return;
+    }
+    const inv = ctx.state.inventory;
+    if ((inv[t.food] ?? 0) < 1) {
+      audio.play('error');
+      ctx.hud.toast(`${t.name} wants ${blockLabel(t.food)}. You have none (planters grow Caps)`, 'warn');
+      return;
+    }
+    inv[t.food]--;
+    if (!inv[t.food]) delete inv[t.food];
+    this.hotbarDirty = true;
+    const name = this.fauna!.feed!(p.eye, p.forward(), 5);
+    if (!name) return;
+    ctx.state.stats.tamed = (ctx.state.stats.tamed ?? 0) + 1;
+    audio.play('levelup', 0.6);
+    ctx.hud.toast(`${name.toUpperCase()} TAMED · it follows you now${t.rideable ? '. It is big enough to ride: look at it and press E' : ''}`, 'good', 5000);
   }
 
   /** U on foot: the parked ship flies over and lands beside you. */

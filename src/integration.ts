@@ -86,6 +86,14 @@ export interface FaunaLike {
   attackDamage?(): number;
   /** Mining beam on a creature: scares it off. True when the ray is on one. */
   zap?(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, dt: number): boolean;
+  /** Taming: what you'd feed, feeding, and riding a big companion. */
+  feedTarget?(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): { name: string; food: number; tamed: boolean; rideable: boolean } | null;
+  feed?(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): string | null;
+  mountable?(p: THREE.Vector3, reach?: number): boolean;
+  ride?(dirX: number, dirZ: number, sprint: boolean, out: THREE.Vector3): THREE.Vector3 | null;
+  dismount?(): void;
+  readonly companionName?: string | null;
+  readonly companionPos?: THREE.Vector3 | null;
   dispose(): void;
   group?: THREE.Object3D;
 }
