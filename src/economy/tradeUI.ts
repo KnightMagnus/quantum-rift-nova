@@ -3,6 +3,7 @@ import { audio } from '../core/audio';
 import { FACTIONS } from '../core/universe';
 import { shipStats } from '../integration';
 import { cargoCapacity, cargoUsed, type GoodKind } from './goods';
+import type { MarketSite } from './market';
 import { buy, haveCount, marketGoods, marketSite, quote, refuel, refuelQuote, repOf, repair, repairQuote, sell, tradeRefusal } from './market';
 
 // Station trade terminal: one table, buy/sell in 1/10/all, refuel and repair. Re-renders after every action.
@@ -24,10 +25,10 @@ function repLabel(rep: number): string {
   return '<span class="good">ALLIED</span>';
 }
 
-export function openTradePanel(ctx: GameCtx, station: number) {
+export function openTradePanel(ctx: GameCtx, station: number | MarketSite) {
   const sys = ctx.system();
-  if (!sys.stations[station]) return;
-  const site = marketSite(sys, station);
+  if (typeof station === 'number' && !sys.stations[station]) return;
+  const site = typeof station === 'number' ? marketSite(sys, station) : station;
   const faction = FACTIONS[site.faction];
   let tab: GoodKind | 'all' = 'all';
   let msg = '';

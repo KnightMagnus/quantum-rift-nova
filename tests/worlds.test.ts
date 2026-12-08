@@ -141,7 +141,7 @@ describe('worlds: generation', () => {
       }
     }
     expect(checked).toBeGreaterThan(20);
-  });
+  }, 20_000); // stamps every landmark kind into many chunks: about 2 s locally, slower on shared CI runners
 
   it('places varied landmarks across seeds', () => {
     const kinds = new Set<string>();
@@ -185,5 +185,23 @@ describe('worlds: generation', () => {
     }
     // target is ~15 ms per column on a desktop; CI machines get a wide margin
     expect(total / n).toBeLessThan(60);
+  });
+});
+
+import { TerrainGen as TG2 } from '../src/world/terrain';
+import { makePlanet as mp2 } from '../src/world/planet';
+describe('trading outposts', () => {
+  it('appear on some planets, on dry land', () => {
+    let found = 0;
+    for (const seed of [4242, 77, 1234, 9001, 31337]) {
+      const p = mp2(seed);
+      const gen = new TG2(p);
+      for (const lm of gen.landmarksNear(0, 0, gen.W, gen.W)) {
+        if (lm.kind !== 'outpost') continue;
+        found++;
+        expect(lm.y).toBeGreaterThan(p.seaLevel + 1);
+      }
+    }
+    expect(found).toBeGreaterThan(0);
   });
 });

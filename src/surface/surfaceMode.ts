@@ -1,17 +1,22 @@
+import { settings } from '../core/settings';
+import type { MarketSite } from '../economy/market';
+import type { Economy } from '../core/universe';
+import { TOOL_SPEED } from '../player/player';
+import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
 import { VoxelWorld } from '../world/world';
 import { Player } from '../player/player';
 import { Sky, type SkyBody } from './sky';
 import { Weather, WEATHER_LABEL, type HazardReading } from '../weather/weather';
-import { worldUniforms } from '../world/voxelMaterial';
+import { worldUniforms, applyCurvature } from '../world/voxelMaterial';
 import { TerrainGen } from '../world/terrain';
 import type { PlanetParams } from '../world/planet';
 import type { StationParams } from '../station/stationGen';
 import { worldKeys, bodyPosition, FACTIONS } from '../core/universe';
 import { B, BLOCKS, FLORA_BLOCKS } from '../core/blocks';
 import { audio } from '../core/audio';
-import { hash32, hashFloat } from '../core/rng';
+import { hash32, hashFloat, Rng } from '../core/rng';
 import { buildShipMesh, setExhaust, shipStats, makeFauna, stationParamsFor, stationLayoutFor, type FaunaLike } from '../integration';
 import type { ShipStats } from '../ship/types';
 import { findBases, baseAt, sealedRoom, toggleDoor, blockLabel, BASE_RADIUS, type BaseInfo } from '../world/building';
@@ -19,23 +24,30 @@ import { openBuildMenu } from '../ui/buildMenu';
 import { Names } from '../core/names';
 import { isToggleable } from '../core/blocks';
 import { StationLife } from '../station/stationLife';
-import { ScanPulse, SCAN_COOLDOWN } from './scanPulse';
+import { ScanPulse, SCAN_COOLDOWN, pulseRadius } from './scanPulse';
 import { Wrecks, salvageFor, type WreckSite } from './wrecks';
-import { ITEM } from '../core/state';
+import { PlanetTraffic, type PadVisitor } from './planetTraffic';
+import { Rover, ROVER_PRICE } from './rover';
+import { offersFor, startMission, missionProgress, canTurnIn, cargoNote, MAX_MISSIONS, MissionTracker } from '../economy/missions';
+import { ITEM, autoFuelCell } from '../core/state';
 import type { SaleShip } from '../ship/forSale';
 import { stationLayout, type Kiosk } from '../station/stationGen';
 import { swapPrice, tradeInValue, specLine } from '../ship/forSale';
-import { cargoCapacity, cargoUsed } from '../economy/goods';
+import { cargoCapacity, cargoUsed, TG } from '../economy/goods';
+import { cropGrowth } from './crops';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
 const TP_KEY = 'qrnova.thirdPerson';
+const LANDMARK_VALUE: Record<string, number> = { arch: 40, spire: 60, butte: 40, falls: 60, hoodoos: 40, ruins: 80, fossil: 80, crater: 60, outpost: 30 };
 const TAU_ = Math.PI * 2;
 
 const KIOSK_LABEL: Record<Kiosk['kind'], string> = { trade: 'Trade goods', ships: 'Ship broker', suit: 'Suit outfitter', shipyard: 'Shipyard (rebuild your ship)', cantina: 'Cantina' };
 export const SUIT_MAX = 5;
 export const SUIT_RESIST = 0.12; // hazard damage cut per mark
 export const SUIT_JET = 0.1; // jetpack drain cut per mark
+export const TOOL_MAX = 4;
+export const toolUpgradeCost = (lvl: number) => Math.round(300 * Math.pow(lvl + 1, 1.7) / 10) * 10;
 export const suitUpgradeCost = (lvl: number) => Math.round(400 * Math.pow(lvl + 1, 1.6) / 10) * 10;
 
 function cantinaTips(system: string, bodies: string[], faction: string): string[] {
@@ -51,6 +63,20 @@ function cantinaTips(system: string, bodies: string[], faction: string): string[
     `A Base Computer claims the land around it. Build one before you build anything big.`,
   ];
 }
+
+const SMALL_TALK = [
+  'Put a planter down at your base. Fresh caps every couple of minutes.',
+  'The cantina board changes every ten minutes. The good jobs go fast.',
+  'Crashed ships throw an orange beacon. Follow it before somebody else does.',
+  'Ruins always hide something at the foot of the monolith.',
+  'A rover from the outfitter beats walking. Press Y once you own one.',
+  'Ships land at planet outposts too. Some of them are cheap.',
+  'Fuel cells load themselves when your tank runs low. Carry a few.',
+  'If a creature comes at you, hold your mining beam on it. They hate that.',
+  'Drop where you fall and the suit keeps a beacon on your stuff. Go back for it.',
+  'I heard the galaxy has a centre. Nobody I know has been.',
+  'Hangar control gets twitchy if you come in fast. Below thirty, friend.',
+];
 
 // On-foot + low-altitude flight mode for planets and station interiors.
 
@@ -77,6 +103,14 @@ export class SurfaceMode implements Mode {
   private pulse: ScanPulse | null = null;
   private pulseCd = 0;
   private wrecks: Wrecks | null = null;
+  private traffic: PlanetTraffic | null = null;
+  /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
+  private holdLocation = false;
+  private lmTimer = 0;
+  private rover: Rover | null = null;
+  private driving = false;
+  private jobs = new MissionTracker();
+  private graveMesh: THREE.Mesh | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
@@ -124,11 +158,13 @@ export class SurfaceMode implements Mode {
 
   enter(args: ModeArgs) {
     if (args.mode !== 'surface') return;
+    this.holdLocation = false;
     const ctx = this.ctx;
     const sys = ctx.system();
     this.scene = new THREE.Scene();
     this.kind = args.kind;
     this.index = args.kind === 'body' ? args.body : args.station;
+    if (args.kind === 'station') setFlag(ctx.state, 'docked');
     this.arrival = args.arrival;
     this.phase = 'loading';
     this.loadTimer = 0;
@@ -165,6 +201,9 @@ export class SurfaceMode implements Mode {
       const st = ctx.state;
       this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
       this.scene.add(this.wrecks.group);
+      this.player.extraSolid = (x, y, z) => this.wrecks?.solidAt(x, y, z) ?? false;
+      this.traffic = new PlanetTraffic(this.planet.seed, sys.faction);
+      this.scene.add(this.traffic.group);
     }
     try {
       this.player.thirdPerson = localStorage.getItem(TP_KEY) === '1';
@@ -174,11 +213,18 @@ export class SurfaceMode implements Mode {
     this.basesDirty = true;
     this.base = null;
     this.pressurised = false;
-    this.player.onBreak = (id) => {
+    this.player.onBreak = (id, x, y, z) => {
       if (id === B.BASE_COMPUTER) this.basesDirty = true;
+      if (id === B.PLANT_POT && this.ctx.state.crops) delete this.ctx.state.crops[this.cropKey(x, y, z)];
     };
     this.player.onPlace = (id, x, y, z) => {
+      if (id === B.PLANT_POT) {
+        (this.ctx.state.crops ??= {})[this.cropKey(x, y, z)] = this.ctx.state.time;
+        this.ctx.hud.toast('Planter sown · ready to harvest in a few minutes', 'info');
+        return;
+      }
       if (id !== B.BASE_COMPUTER) return;
+      setFlag(this.ctx.state, 'base');
       this.basesDirty = true;
       const w = this.world!;
       const bid = `${w.key}|${w.wrapB(x)},${y},${w.wrapB(z)}`;
@@ -318,6 +364,7 @@ export class SurfaceMode implements Mode {
 
   exit() {
     this.saveLocation();
+    audio.setWind(0, 1);
     this.life?.dispose();
     this.life = null;
     this.player?.body.dispose();
@@ -325,6 +372,12 @@ export class SurfaceMode implements Mode {
     this.pulse = null;
     this.wrecks?.dispose();
     this.wrecks = null;
+    this.traffic?.dispose();
+    this.traffic = null;
+    this.rover?.dispose();
+    this.rover = null;
+    this.driving = false;
+    this.graveMesh = null;
     this.fauna?.dispose();
     this.fauna = null;
     this.shipObj?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -339,10 +392,16 @@ export class SurfaceMode implements Mode {
     this.ctx.fx.glitch = 0;
     worldUniforms.uDaylight.value = 1;
     worldUniforms.uHasSun.value = 1;
+    worldUniforms.uCloudCover.value = 0;
   }
 
   onEscape(): boolean {
     return false;
+  }
+
+  /** true inside a station interior, false on a planet */
+  get inStation(): boolean {
+    return this.kind === 'station';
   }
 
   /** Shortest wrapped delta (planets wrap; stations don't). */
@@ -454,8 +513,14 @@ export class SurfaceMode implements Mode {
       return;
     }
 
-    player.frozen = this.inShip;
-    if (this.inShip) {
+    player.frozen = this.inShip || this.driving;
+    if (this.driving && this.rover) {
+      this.rover.update(dt, this.world!, ctx.hud.panelOpen ? null : ctx.input);
+      player.pos.set(this.rover.pos.x, this.rover.pos.y + 1, this.rover.pos.z);
+      player.vel.set(0, 0, 0);
+      player.update(dt, false);
+      this.rover.updateCamera(this.camera, this.world!);
+    } else if (this.inShip) {
       player.pos.copy(this.shipPos);
       this.flyShip(dt, true); // may land and move the player out
       player.update(dt, false);
@@ -471,6 +536,41 @@ export class SurfaceMode implements Mode {
     this.life?.update(dt);
     const fp = this.inShip ? this.shipPos : player.pos;
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
+    this.updateGrave(state.time);
+    // the mining beam scares off creatures it touches
+    if (!this.inShip && ctx.input.locked && ctx.input.held(0) && this.player && this.fauna?.zap) this.fauna.zap(this.player.eye, this.player.forward(), 7, dt);
+    if (this.kind === 'body') {
+      // wind: a breeze everywhere, stronger with altitude and in rough weather, muffled indoors and in the ship
+      const g = this.world!.surfaceY(fp.x, fp.z);
+      const alt = g > 0 ? Math.max(0, fp.y - g) : 0;
+      const w = this.weather;
+      const rough = w && ['storm', 'blizzard', 'dust', 'ash', 'acid'].includes(w.kind) ? w.intensity : 0;
+      const lvl = (0.18 + Math.min(0.35, alt / 120) + rough * 0.6) * (this.sheltered ? 0.3 : 1) * (this.inShip ? 0.25 : 1);
+      audio.setWind(lvl, dt);
+    }
+    this.lmTimer -= dt;
+    if (this.lmTimer <= 0 && this.terrain && this.planet && !this.inShip) {
+      this.lmTimer = 0.5;
+      const near = this.terrain.nearestLandmark(fp.x, fp.z, 16);
+      if (near) {
+        const body = ctx.system().bodies[this.index];
+        this.discover('landmark', `landmark:${this.planet.seed}:${near.lm.seed}`, `${near.lm.name}, ${body?.name ?? 'unknown world'}`, LANDMARK_VALUE[near.lm.kind] ?? 40);
+      }
+    }
+    if (this.traffic && this.terrain) {
+      const W = this.world!.W;
+      const posts = this.terrain.landmarksNear(fp.x - 220, fp.z - 220, fp.x + 220, fp.z + 220).filter((l) => l.kind === 'outpost');
+      let best: (typeof posts)[number] | null = null,
+        bd = 220;
+      for (const l of posts) {
+        const d = Math.hypot(this.wd(l.x - fp.x), this.wd(l.z - fp.z));
+        if (d < bd) {
+          bd = d;
+          best = l;
+        }
+      }
+      this.traffic.update(dt, fp.x, fp.z, best, W);
+    }
     const bite = this.inShip ? 0 : (this.fauna?.attackDamage?.() ?? 0);
     if (bite > 0) {
       const suit = state.suit;
@@ -486,6 +586,7 @@ export class SurfaceMode implements Mode {
     this.pulseCd -= dt;
     this.pulse?.update(dt, this.camera.position);
     if (!this.inShip && ctx.input.pressed('KeyQ')) this.firePulse();
+    if (!this.inShip && !ctx.hud.panelOpen && ctx.input.pressed('KeyY')) this.summonRover();
     if (!this.inShip && ctx.input.pressed('KeyV')) {
       player.thirdPerson = !player.thirdPerson;
       try {
@@ -570,13 +671,22 @@ export class SurfaceMode implements Mode {
       if ((inv[B.LUMITE] ?? 0) > 0) {
         inv[B.LUMITE]--;
         if (!inv[B.LUMITE]) delete inv[B.LUMITE];
+        setFlag(ctx.state, 'recharge');
         suit.shield = Math.min(1, suit.shield + 0.5);
         suit.energy = Math.min(1, suit.energy + 0.35);
         audio.play('levelup');
         ctx.hud.toast('SUIT RECHARGED', 'good');
+      } else if ((inv[ITEM.SHIELD_CELL] ?? 0) > 0) {
+        inv[ITEM.SHIELD_CELL]--;
+        if (!inv[ITEM.SHIELD_CELL]) delete inv[ITEM.SHIELD_CELL];
+        setFlag(ctx.state, 'recharge');
+        suit.shield = 1;
+        suit.energy = Math.min(1, suit.energy + 0.2);
+        audio.play('levelup');
+        ctx.hud.toast(`SHIELD CELL USED. ${inv[ITEM.SHIELD_CELL] ?? 0} LEFT.`, 'good');
       } else {
         audio.play('error');
-        ctx.hud.toast('NEED LUMITE ORE TO RECHARGE', 'warn');
+        ctx.hud.toast('NEED LUMITE ORE OR A SHIELD CELL TO RECHARGE', 'warn');
       }
     }
     if (suit.energy <= 0) this.die('SUIT FAILURE');
@@ -651,7 +761,7 @@ export class SurfaceMode implements Mode {
     el.querySelectorAll<HTMLButtonElement>('button[data-buy]').forEach((b) => (b.onclick = () => this.buyShip(list[Number(b.dataset.buy)])));
   }
 
-  private openShipOffer(v: NonNullable<ReturnType<StationLife['parkedNear']>>) {
+  private openShipOffer(v: NonNullable<ReturnType<StationLife['parkedNear']>> | PadVisitor) {
     const ctx = this.ctx;
     const o = v.offer!;
     const net = swapPrice(ctx.state.ship, o);
@@ -666,7 +776,7 @@ export class SurfaceMode implements Mode {
     if (b) b.onclick = () => this.buyShip(v);
   }
 
-  private buyShip(v: NonNullable<ReturnType<StationLife['parkedNear']>>) {
+  private buyShip(v: NonNullable<ReturnType<StationLife['parkedNear']>> | PadVisitor) {
     const ctx = this.ctx;
     const st = ctx.state;
     if (!v.offer || v.phase !== 'parked') {
@@ -694,13 +804,19 @@ export class SurfaceMode implements Mode {
       this.shipObj.removeFromParent();
       disposeShipMesh(this.shipObj);
     }
-    this.shipObj = buildShipMesh(st.ship, { curved: false });
+    const onPlanet = this.kind === 'body';
+    this.shipObj = buildShipMesh(st.ship, { curved: onPlanet });
     this.scene.add(this.shipObj);
+    if (onPlanet && 'outpost' in v) {
+      // the new ship stays on the outpost pad where it landed; the old one is traded in
+      this.shipPos.copy(v.pad);
+      this.shipParked = true;
+      this.traffic?.sold(v);
+    } else if ('visit' in v && !('outpost' in v)) this.life?.sold(v);
     this.placeShipMesh();
-    this.life?.sold(v);
     audio.play('buy');
     ctx.hud.closePanel();
-    ctx.hud.toast(`BOUGHT THE ${st.ship.name.toUpperCase()}. SHE IS WAITING ON YOUR PAD.`, 'good', 5000);
+    ctx.hud.toast(onPlanet ? `BOUGHT THE ${st.ship.name.toUpperCase()}. SHE IS ON THE OUTPOST PAD.` : `BOUGHT THE ${st.ship.name.toUpperCase()}. SHE IS WAITING ON YOUR PAD.`, 'good', 5000);
     ctx.save();
   }
 
@@ -709,10 +825,15 @@ export class SurfaceMode implements Mode {
     const suit = ctx.state.suit;
     const lvl = suit.upgrades ?? 0;
     const cost = suitUpgradeCost(lvl);
+    const tool = suit.tool ?? 0;
+    const toolCost = toolUpgradeCost(tool);
     const el = ctx.hud.openPanel(
       'SUIT OUTFITTER',
       `<p>Exosuit mark <b>${lvl + 1}</b> of ${SUIT_MAX + 1}. Each mark hardens the shell against hazards (−${Math.round(SUIT_RESIST * 100)}% damage) and makes the jetpack ${Math.round(SUIT_JET * 100)}% thriftier.</p>` +
         (lvl >= SUIT_MAX ? '<p class="good">Fully upgraded.</p>' : `<button id="suit-up" ${cost > ctx.state.credits ? 'disabled' : ''}>UPGRADE TO MARK ${lvl + 2}: ${cost} cr</button>`) +
+        `<h3>MINING TOOL</h3><p>Tool mark <b>${tool + 1}</b> of ${TOOL_MAX + 1}. Each mark mines ${Math.round(TOOL_SPEED * 100)}% faster and widens the scanner pulse by 6 m (now ${pulseRadius(tool)} m).</p>` +
+        (tool >= TOOL_MAX ? '<p class="good">Fully upgraded.</p>' : `<button id="tool-up" ${toolCost > ctx.state.credits ? 'disabled' : ''}>UPGRADE TOOL TO MARK ${tool + 2}: ${toolCost} cr</button>`) +
+        `<h3>ROVER</h3>${ctx.state.rover ? '<p class="good">You own a rover. Press Y on any planet to deploy it beside you.</p>' : `<p>Six-wheeled ground rover: ${26} m/s, climbs small ledges, no fuel. Deploy it anywhere on a planet with Y.</p><button id="rover-buy" ${ROVER_PRICE > ctx.state.credits ? 'disabled' : ''}>BUY ROVER: ${ROVER_PRICE} cr</button>`}` +
         `<p><button id="suit-fill" ${ctx.state.credits < 30 ? 'disabled' : ''}>RECHARGE SHIELD AND LIFE SUPPORT: 30 cr</button></p>`,
     );
     const up = el.querySelector<HTMLButtonElement>('#suit-up');
@@ -723,6 +844,26 @@ export class SurfaceMode implements Mode {
         suit.upgrades = lvl + 1;
         audio.play('levelup');
         ctx.hud.toast(`SUIT UPGRADED TO MARK ${lvl + 2}`, 'good');
+        this.openSuitShop();
+      };
+    const tup = el.querySelector<HTMLButtonElement>('#tool-up');
+    if (tup)
+      tup.onclick = () => {
+        if (ctx.state.credits < toolCost) return;
+        ctx.state.credits -= toolCost;
+        suit.tool = tool + 1;
+        audio.play('levelup');
+        ctx.hud.toast(`MINING TOOL UPGRADED TO MARK ${tool + 2}`, 'good');
+        this.openSuitShop();
+      };
+    const rb = el.querySelector<HTMLButtonElement>('#rover-buy');
+    if (rb)
+      rb.onclick = () => {
+        if (ctx.state.credits < ROVER_PRICE || ctx.state.rover) return;
+        ctx.state.credits -= ROVER_PRICE;
+        ctx.state.rover = true;
+        audio.play('buy');
+        ctx.hud.toast('ROVER BOUGHT. PRESS Y ON A PLANET TO DEPLOY IT.', 'good', 4500);
         this.openSuitShop();
       };
     const fill = el.querySelector<HTMLButtonElement>('#suit-fill');
@@ -738,21 +879,95 @@ export class SurfaceMode implements Mode {
 
   private openCantina() {
     const ctx = this.ctx;
+    const st = ctx.state;
     const sys = ctx.system();
     const fac = FACTIONS[sys.faction];
     const tips = cantinaTips(sys.name, sys.bodies.map((b) => b.name), fac?.name ?? 'the locals');
-    const tip = tips[Math.floor(ctx.state.time / 30) % tips.length];
+    const tip = tips[Math.floor(st.time / 30) % tips.length];
+    const mine = st.missions ?? [];
+    const taken = new Set(mine.map((m) => m.id));
+    const offers = offersFor(sys, this.index, st.time).filter((m) => !taken.has(m.id));
+    const freeSlots = () => cargoCapacity((this.stats ?? shipStats(st.ship)).cargo) - cargoUsed(st.inventory);
+    const activeRows = mine
+      .map((m, i) => {
+        const pr = missionProgress(m, st);
+        const here = canTurnIn(m, sys.id, this.index);
+        const where = m.system !== sys.id ? 'posted in another system' : m.kind === 'deliver' && !here ? `hand in at ${sys.stations[m.targetStation!]?.name}` : '';
+        return `<tr><td>${m.title}<br><span class="muted">${m.giver} · ${pr.have}/${m.count}${where ? ' · ' + where : ''}</span></td><td style="white-space:nowrap">${m.reward} cr</td>
+          <td><button data-done="${i}" ${pr.done && here ? '' : 'disabled'}>HAND IN</button> <button data-drop="${i}">DROP</button></td></tr>`;
+      })
+      .join('');
+    const offerRows = offers
+      .map((m, i) => {
+        const full = mine.length >= MAX_MISSIONS;
+        const noRoom = m.kind === 'deliver' && freeSlots() < m.count;
+        return `<tr><td>${m.title}${cargoNote(m) ? `<br><span class="muted">${cargoNote(m)}</span>` : ''}</td><td style="white-space:nowrap">${m.reward} cr</td>
+          <td><button data-take="${i}" ${full || noRoom ? 'disabled' : ''}>${noRoom ? 'NO CARGO ROOM' : 'ACCEPT'}</button></td></tr>`;
+      })
+      .join('');
+    ctx.input.unlock();
     const el = ctx.hud.openPanel(
       'CANTINA',
       `<p class="muted">Low light, loud music, somebody's drone serving drinks.</p><p>"${tip}"</p>` +
-        `<button id="round" ${ctx.state.credits < 25 ? 'disabled' : ''}>BUY A ROUND (25 cr): +REPUTATION WITH ${(fac?.name ?? 'LOCALS').toUpperCase()}</button>`,
+        `<h3>JOB BOARD</h3>${offerRows ? `<table>${offerRows}</table>` : '<p class="muted">Nothing posted right now. The board changes every ten minutes.</p>'}` +
+        (mine.length ? `<h3>YOUR JOBS (${mine.length}/${MAX_MISSIONS})</h3><table>${activeRows}</table>` : '') +
+        `<p><button id="round" ${st.credits < 25 ? 'disabled' : ''}>BUY A ROUND (25 cr): +REPUTATION WITH ${(fac?.name ?? 'LOCALS').toUpperCase()}</button></p>`,
     );
+    el.querySelectorAll<HTMLButtonElement>('[data-take]').forEach((b) => {
+      b.onclick = () => {
+        const m = offers[Number(b.dataset.take)];
+        if ((st.missions ?? []).length >= MAX_MISSIONS) return;
+        if (m.kind === 'deliver') {
+          if (freeSlots() < m.count) return;
+          st.inventory[m.item!] = (st.inventory[m.item!] ?? 0) + m.count;
+        }
+        st.missions = [...(st.missions ?? []), startMission(m, st)];
+        audio.play('accept');
+        ctx.hud.toast(`JOB ACCEPTED: ${m.title.toUpperCase()}`, 'good', 3500);
+        ctx.save();
+        this.openCantina();
+      };
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-done]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.done);
+        const m = mine[i];
+        if (!missionProgress(m, st).done || !canTurnIn(m, sys.id, this.index)) return;
+        if (m.kind === 'deliver' || m.kind === 'gather') {
+          st.inventory[m.item!] -= m.count;
+          if (st.inventory[m.item!] <= 0) delete st.inventory[m.item!];
+        }
+        st.credits += m.reward;
+        const rep = st.reputation;
+        rep[sys.faction] = Math.min(100, (rep[sys.faction] ?? 0) + m.rep);
+        st.missions = mine.filter((_, k) => k !== i);
+        st.stats.jobs = (st.stats.jobs ?? 0) + 1;
+        audio.play('levelup');
+        ctx.hud.toast(`JOB DONE  +${m.reward} cr  ·  REPUTATION ${rep[sys.faction]}`, 'good', 4000);
+        ctx.save();
+        this.openCantina();
+      };
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-drop]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.drop);
+        const m = mine[i];
+        // a dropped delivery goes back to the client
+        if (m.kind === 'deliver') {
+          st.inventory[m.item!] = Math.max(0, (st.inventory[m.item!] ?? 0) - m.count);
+          if (!st.inventory[m.item!]) delete st.inventory[m.item!];
+        }
+        st.missions = mine.filter((_, k) => k !== i);
+        ctx.hud.toast(m.kind === 'deliver' ? 'JOB DROPPED. THE CARGO WAS RETURNED.' : 'JOB DROPPED', 'warn');
+        this.openCantina();
+      };
+    });
     const b = el.querySelector<HTMLButtonElement>('#round');
     if (b)
       b.onclick = () => {
-        if (ctx.state.credits < 25) return;
-        ctx.state.credits -= 25;
-        const rep = ctx.state.reputation;
+        if (st.credits < 25) return;
+        st.credits -= 25;
+        const rep = st.reputation;
         rep[sys.faction] = Math.min(100, (rep[sys.faction] ?? 0) + 2);
         audio.play('accept');
         ctx.hud.toast(`${(fac?.name ?? 'THE LOCALS').toUpperCase()} REMEMBER THE ROUND. REPUTATION ${rep[sys.faction]}`, 'good');
@@ -773,11 +988,17 @@ export class SurfaceMode implements Mode {
       if (sid !== sys.id) return `SYSTEM #${sid} · ${m[2] === 'b' ? 'BODY' : 'STATION'} ${i}`;
       return m[2] === 'b' ? (sys.bodies[i]?.name ?? `BODY ${i}`) : (sys.stations[i]?.name ?? `STATION ${i}`);
     };
+    /** body index if the base is on another planet of this system, else -1 */
+    const otherBody = (wk: string) => {
+      const m = /^g\d+:s(\d+):b(\d+)$/.exec(wk);
+      return m && Number(m[1]) === sys.id && wk !== here ? Number(m[2]) : -1;
+    };
     const rows = all
       .map((b, i) => {
         const same = b.worldKey === here;
+        const body = otherBody(b.worldKey);
         return `<tr><td>${this.baseName(b)}</td><td>${where(b.worldKey)}</td><td>${b.x}, ${b.y}, ${b.z}</td>
-          <td>${same ? `<button data-tp="${i}"${this.inShip ? ' disabled' : ''}>TELEPORT</button>` : '<span class="muted">other world</span>'}
+          <td>${same || body >= 0 ? `<button data-tp="${i}"${this.inShip ? ' disabled' : ''}>TELEPORT</button>` : '<span class="muted">another system</span>'}
           <button data-rn="${i}">RENAME</button></td></tr>`;
       })
       .join('');
@@ -794,6 +1015,18 @@ export class SurfaceMode implements Mode {
       if (!el || el.disabled) return;
       if (el.dataset.tp) {
         const b = all[Number(el.dataset.tp)];
+        const body = otherBody(b.worldKey);
+        if (body >= 0) {
+          // another world in this system: the teleporter sends you, and your ship is waiting beside the base
+          ctx.state.location = { mode: 'surface', body, pos: [b.x + 1.5, b.y + 2, b.z + 0.5], shipPos: [b.x + 6.5, b.y + 1, b.z + 0.5], inShip: false };
+          audio.play('arrive');
+          ctx.hud.closePanel();
+          ctx.fx.flash = 1;
+          ctx.hud.toast(`TELEPORTING TO ${this.baseName(b).toUpperCase()}`, 'good');
+          this.holdLocation = true;
+          ctx.switchMode({ mode: 'surface', kind: 'body', body, arrival: 'load' });
+          return;
+        }
         const p = this.player!;
         // the base chunk may not be streamed in yet: drop next to the computer, or above it until it loads
         if (!p.dropTo(b.x + 1.5, b.z + 0.5, b.y + 3)) p.pos.set(b.x + 1.5, b.y + 2, b.z + 0.5);
@@ -871,16 +1104,29 @@ export class SurfaceMode implements Mode {
     this.dead = 2.5;
     this.ctx.hud.center(reason, true);
     audio.play('explode');
-    const inv = this.ctx.state.inventory;
+    const st = this.ctx.state;
+    const inv = st.inventory;
+    // a third of what you carry stays where you fell; walk back to pick it up (an older drop is lost)
+    const items: Record<number, number> = {};
     let lost = 0;
+    const cargo = new Set((st.missions ?? []).filter((m) => m.kind === 'deliver').map((m) => m.item));
     for (const k of Object.keys(inv)) {
       const id = Number(k);
+      if (cargo.has(id)) continue;
       const n = Math.floor(inv[id] * 0.3);
+      if (n <= 0) continue;
       inv[id] -= n;
+      items[id] = n;
       lost += n;
       if (inv[id] <= 0) delete inv[id];
     }
-    this.ctx.hud.toast(`Lost ${lost} items`, 'warn', 4000);
+    const p = this.player!.pos;
+    if (lost > 0 && this.world) {
+      st.grave = { world: this.world.key, x: p.x, y: Math.max(p.y, 1), z: p.z, items };
+      this.graveMesh?.removeFromParent();
+      this.graveMesh = null;
+    }
+    this.ctx.hud.toast(lost ? `DROPPED ${lost} ITEMS WHERE YOU FELL. GO BACK FOR THEM.` : 'SUIT REBOOTED', 'warn', 5000);
   }
 
   private respawn() {
@@ -890,7 +1136,9 @@ export class SurfaceMode implements Mode {
     this.ctx.hud.center('');
     const p = this.player!;
     p.vel.set(0, 0, 0);
-    if (!p.dropTo(this.shipPos.x + 2.5, this.shipPos.z)) p.pos.set(this.shipPos.x + 2.5, this.shipPos.y + 2, this.shipPos.z);
+    // stand clear of the hull, not inside it
+    const off = ((this.shipObj?.userData.radius as number | undefined) ?? 2) + 2;
+    if (!p.dropTo(this.shipPos.x + off, this.shipPos.z)) p.pos.set(this.shipPos.x + off, this.shipPos.y + 2, this.shipPos.z);
   }
 
   // ---------- ship ----------
@@ -939,8 +1187,8 @@ export class SurfaceMode implements Mode {
       return;
     }
     if (control && inp.locked) {
-      this.shipYaw -= inp.mouseDX * 0.0022 * (st.atmoTurnRate || st.turnRate);
-      this.shipPitch = Math.max(-1.2, Math.min(1.2, this.shipPitch - inp.mouseDY * 0.0022 * (st.atmoTurnRate || st.turnRate)));
+      this.shipYaw -= inp.mouseDX * 0.0022 * settings.sens * (st.atmoTurnRate || st.turnRate);
+      this.shipPitch = Math.max(-1.2, Math.min(1.2, this.shipPitch - inp.mouseDY * 0.0022 * settings.sens * (settings.invertY ? -1 : 1) * (st.atmoTurnRate || st.turnRate)));
     }
     if (control) {
       if (inp.down('KeyW')) this.throttle = Math.min(1, this.throttle + dt * 0.8);
@@ -959,7 +1207,10 @@ export class SurfaceMode implements Mode {
     }
     const k = Math.min(1, (st.accel / Math.max(10, maxV)) * dt * 2.5);
     this.shipVel.lerp(target, k);
-    if (boosting) this.ctx.state.shipFuel = Math.max(0, this.ctx.state.shipFuel - dt * 0.8);
+    if (boosting) {
+      this.ctx.state.shipFuel = Math.max(0, this.ctx.state.shipFuel - dt * 0.8);
+      if (this.stats && autoFuelCell(this.ctx.state, this.stats.fuelCap)) this.ctx.hud.toast('FUEL CELL LOADED', 'good');
+    }
     const turn = control && inp.locked ? -inp.mouseDX * 0.02 : 0;
     this.shipRoll += (Math.max(-0.6, Math.min(0.6, turn)) - this.shipRoll) * Math.min(1, dt * 4);
     this.shipPos.addScaledVector(this.shipVel, dt);
@@ -1023,7 +1274,10 @@ export class SurfaceMode implements Mode {
         dy = this.shipPos.y - p.pos.y;
       const near = Math.hypot(dx, dz) < 4.5 && Math.abs(dy) < 4;
       const look = p.lookHit;
-      if (near) {
+      if (this.driving && this.rover) {
+        prompt = `[E] Get out  ·  ${Math.round(Math.abs(this.rover.speed))} m/s`;
+        if (E) this.leaveRover();
+      } else if (near) {
         if (this.kind === 'station') {
           prompt = '[E] Board ship and undock';
           if (E) {
@@ -1034,6 +1288,7 @@ export class SurfaceMode implements Mode {
         } else {
           prompt = '[E] Board ship';
           if (E) {
+            setFlag(ctx.state, 'boarded');
             this.inShip = true;
             this.shipParked = false;
             this.throttle = 0;
@@ -1042,10 +1297,37 @@ export class SurfaceMode implements Mode {
             audio.play('undock');
           }
         }
+      } else if (this.rover && !ctx.hud.panelOpen && Math.hypot(this.wd(this.rover.pos.x - p.pos.x), this.wd(this.rover.pos.z - p.pos.z)) < 4 && Math.abs(this.rover.pos.y - p.pos.y) < 3) {
+        prompt = '[E] Drive rover';
+        if (E) {
+          this.driving = true;
+          audio.play('accept');
+        }
+      } else if (this.traffic && !ctx.hud.panelOpen && this.traffic.parkedNear(p.pos)) {
+        const v = this.traffic.parkedNear(p.pos)!;
+        prompt = `[E] ${v.offer!.cls} for sale: ${v.offer!.bp.name} (${v.offer!.price} cr)`;
+        if (E) this.openShipOffer(v);
+      } else if (this.ruinCache() && !ctx.hud.panelOpen) {
+        prompt = '[E] Pry open the cache at the foot of the monolith';
+        if (E) this.openRuinCache();
+      } else if (this.graveHere() && Math.hypot(this.wd(ctx.state.grave!.x - p.pos.x), this.wd(ctx.state.grave!.z - p.pos.z)) < 3 && Math.abs(ctx.state.grave!.y - p.pos.y) < 4) {
+        prompt = '[E] Recover your dropped items';
+        if (E) this.recoverGrave();
       } else if (this.wrecks && !ctx.hud.panelOpen && this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)) {
         const w = this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)!;
         prompt = `[E] Crashed ${w.offer.cls.toLowerCase()}: ${w.offer.bp.name}`;
         if (E) this.openWreck(w.site, w.offer);
+      } else if (this.life && !ctx.hud.panelOpen && !this.life.kioskAt(p.pos) && !this.life.parkedNear(p.pos) && this.life.walkerNear(p.pos) >= 0) {
+        const wi = this.life.walkerNear(p.pos);
+        prompt = '[E] Talk';
+        if (E) {
+          this.life.holdWalker(wi, p.pos, 5);
+          const sys = ctx.system();
+          const lines = [...cantinaTips(sys.name, sys.bodies.map((b) => b.name), FACTIONS[sys.faction]?.name ?? 'the locals'), ...SMALL_TALK];
+          const line = lines[hash32('talk', wi, Math.floor(ctx.state.time / 20)) % lines.length];
+          audio.play('hail', 0.5);
+          ctx.hud.toast(`"${line}"`, 'info', 5000);
+        }
       } else if (this.life && !ctx.hud.panelOpen && (this.life.kioskAt(p.pos) || this.life.parkedNear(p.pos))) {
         const k = this.life.kioskAt(p.pos);
         if (k) {
@@ -1066,12 +1348,21 @@ export class SurfaceMode implements Mode {
         const b = this.bases.find((x) => x.x === w.wrapB(look.x) && x.y === look.y && x.z === w.wrapB(look.z));
         prompt = `[E] Base computer${b ? ' · ' + this.baseName(b) : ''}  ·  [B] bases`;
         if (E && b) this.renameBase(b);
+      } else if (look && look.dist < 4 && look.block === B.PLANT_POT && ctx.state.crops?.[this.cropKey(look.x, look.y, look.z)] !== undefined) {
+        const key = this.cropKey(look.x, look.y, look.z);
+        const grown = cropGrowth(ctx.state.time - ctx.state.crops[key], !!this.base);
+        if (grown < 1) prompt = `Planter · ${Math.floor(grown * 100)}% grown${this.base ? ' (base: double speed)' : ''}`;
+        else {
+          prompt = '[E] Harvest planter';
+          if (E) this.harvest(key);
+        }
       } else if (look && look.dist < 4 && look.block === B.TERMINAL) {
-        prompt = '[E] Trade terminal';
-        if (E) {
+        const post = this.kind === 'body' ? this.outpostSite() : null;
+        prompt = post ? `[E] ${post.name} trade terminal` : '[E] Trade terminal';
+        if (E && (post || this.kind === 'station')) {
           audio.play('open');
           ctx.input.unlock();
-          ctx.openTrade(this.index);
+          ctx.openTrade(post ?? this.index);
         }
       } else if (look && look.dist < 4 && look.block === B.SHIPYARD) {
         prompt = '[E] Shipyard';
@@ -1085,7 +1376,28 @@ export class SurfaceMode implements Mode {
     ctx.hud.prompt(prompt);
   }
 
-  private discover(kind: 'planet' | 'species' | 'anomaly', id: string, name: string, value: number) {
+  private cropKey(x: number, y: number, z: number) {
+    const w = this.world!;
+    return `${w.key}|${w.wrapB(x)},${y},${w.wrapB(z)}`;
+  }
+
+  private harvest(key: string) {
+    const st = this.ctx.state;
+    const n = 2 + (hash32('crop', key, Math.floor(st.time)) % 3);
+    st.inventory[B.SHROOM] = (st.inventory[B.SHROOM] ?? 0) + n;
+    let extra = '';
+    const free = cargoCapacity((this.stats ?? shipStats(st.ship)).cargo) - cargoUsed(st.inventory);
+    if (free > 0 && hash32('seed', key, Math.floor(st.time)) % 5 === 0) {
+      st.inventory[TG.HYDRO_SEEDS] = (st.inventory[TG.HYDRO_SEEDS] ?? 0) + 1;
+      extra = ' + 1 Hydro Seeds';
+    }
+    st.crops![key] = st.time;
+    audio.play('pickup');
+    this.ctx.hud.toast(`Harvested ${n} ${blockLabel(B.SHROOM)}${extra}`, 'good');
+    this.hotbarDirty = true;
+  }
+
+  private discover(kind: 'planet' | 'species' | 'anomaly' | 'landmark', id: string, name: string, value: number) {
     const st = this.ctx.state;
     if (st.discoveries[id]) return false;
     st.discoveries[id] = { kind, name, at: st.time, value };
@@ -1093,6 +1405,139 @@ export class SurfaceMode implements Mode {
     audio.play('complete');
     this.ctx.hud.toast(`DISCOVERED ${kind.toUpperCase()}: ${name}  +${value} cr`, 'good', 3500);
     return true;
+  }
+
+  // ---------- rover ----------
+  private summonRover() {
+    const ctx = this.ctx;
+    if (!ctx.state.rover) {
+      ctx.hud.toast('NO ROVER. THE SUIT OUTFITTER AT ANY STATION SELLS ONE.', 'warn', 3500);
+      return;
+    }
+    if (this.kind !== 'body' || this.inShip || this.driving) return;
+    const p = this.player!;
+    const fx = -Math.sin(p.yaw),
+      fz = -Math.cos(p.yaw);
+    const x = p.pos.x + fx * 5,
+      z = p.pos.z + fz * 5;
+    const g = this.world!.surfaceY(x, z);
+    if (g <= 0) return;
+    if (!this.rover) {
+      this.rover = new Rover();
+      this.scene.add(this.rover.group);
+    }
+    this.rover.place(x, g, z, p.yaw + Math.PI);
+    audio.play('arrive');
+    ctx.hud.toast('ROVER DEPLOYED  ·  [E] DRIVE', 'good');
+  }
+
+  private leaveRover() {
+    const r = this.rover!;
+    this.driving = false;
+    const p = this.player!;
+    const sx = Math.cos(r.yaw) * 2.6,
+      sz = -Math.sin(r.yaw) * 2.6;
+    if (!p.dropTo(r.pos.x + sx, r.pos.z + sz, r.pos.y + 4)) p.pos.set(r.pos.x + sx, r.pos.y + 2, r.pos.z + sz);
+    p.vel.set(0, 0, 0);
+    r.speed = 0;
+  }
+
+  // ---------- ruin caches ----------
+  /** id of the unopened cache at the ruins the player is standing in, if any */
+  private ruinCache(): string | null {
+    if (!this.terrain || !this.planet || this.inShip) return null;
+    const p = this.player!.pos;
+    const near = this.terrain.nearestLandmark(p.x, p.z, 6);
+    if (!near || near.lm.kind !== 'ruins' || Math.abs(p.y - near.lm.y) > 4) return null;
+    const id = `cache:${this.planet.seed}:${near.lm.seed}`;
+    return this.ctx.state.caches?.includes(id) ? null : id;
+  }
+
+  private openRuinCache() {
+    const id = this.ruinCache();
+    if (!id) return;
+    const st = this.ctx.state;
+    const r = new Rng(hash32('cache', id));
+    const credits = r.int(12, 40) * 10;
+    st.credits += credits;
+    const loot: string[] = [`${credits} cr`];
+    const roll = r.next();
+    if (roll < 0.2) {
+      st.warpCells++;
+      loot.push('a warp cell');
+    } else if (roll < 0.5) {
+      st.inventory[B.QUANTIUM] = (st.inventory[B.QUANTIUM] ?? 0) + 3;
+      loot.push('3 Quantium');
+    } else if (roll < 0.75) {
+      st.inventory[ITEM.SHIELD_CELL] = (st.inventory[ITEM.SHIELD_CELL] ?? 0) + 1;
+      loot.push('a shield cell');
+    } else {
+      st.inventory[ITEM.FUEL_CELL] = (st.inventory[ITEM.FUEL_CELL] ?? 0) + 2;
+      loot.push('2 fuel cells');
+    }
+    (st.caches ??= []).push(id);
+    audio.play('complete');
+    this.ctx.hud.toast(`CACHE OPENED: ${loot.join(', ').toUpperCase()}`, 'good', 4500);
+    this.ctx.save();
+  }
+
+  // ---------- planet outposts ----------
+  /** Market for the trading outpost the player is standing in. */
+  private outpostSite(): MarketSite | null {
+    if (!this.terrain || !this.planet) return null;
+    const p = this.player!.pos;
+    const near = this.terrain.nearestLandmark(p.x, p.z, 16);
+    if (!near || near.lm.kind !== 'outpost') return null;
+    const econ: Economy[] = ['Mining', 'Frontier', 'Agrarian', 'Industrial'];
+    return {
+      key: `outpost:${this.planet.seed}:${near.lm.seed}`,
+      seed: near.lm.seed,
+      economy: econ[near.lm.seed % econ.length],
+      faction: this.ctx.system().faction,
+      name: `${Names.generic(hash32('outpost', near.lm.seed))} Outpost`,
+    };
+  }
+
+  // ---------- dropped items ----------
+  private graveHere(): boolean {
+    const g = this.ctx.state.grave;
+    return !!g && !!this.world && g.world === this.world.key;
+  }
+
+  private updateGrave(t: number) {
+    if (!this.graveHere()) {
+      if (this.graveMesh) {
+        this.graveMesh.removeFromParent();
+        this.graveMesh = null;
+      }
+      return;
+    }
+    const g = this.ctx.state.grave!;
+    if (!this.graveMesh) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xff4f6a, transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+      applyCurvature(mat);
+      this.graveMesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 40, 0.5), mat);
+      this.scene.add(this.graveMesh);
+    }
+    const ref = this.inShip ? this.shipPos : this.player!.pos;
+    this.graveMesh.position.set(ref.x + this.wd(g.x - ref.x), g.y + 20, ref.z + this.wd(g.z - ref.z));
+    (this.graveMesh.material as THREE.MeshBasicMaterial).opacity = Math.floor(t * 3) % 2 ? 0.6 : 0.35;
+  }
+
+  private recoverGrave() {
+    const st = this.ctx.state;
+    const g = st.grave;
+    if (!g) return;
+    let n = 0;
+    for (const [k, v] of Object.entries(g.items)) {
+      st.inventory[Number(k)] = (st.inventory[Number(k)] ?? 0) + v;
+      n += v;
+    }
+    st.grave = undefined;
+    this.graveMesh?.removeFromParent();
+    this.graveMesh = null;
+    audio.play('pickup');
+    this.ctx.hud.toast(`RECOVERED ${n} ITEMS`, 'good');
   }
 
   // ---------- crashed ships ----------
@@ -1162,13 +1607,14 @@ export class SurfaceMode implements Mode {
       return;
     }
     this.pulseCd = SCAN_COOLDOWN;
+    setFlag(ctx.state, 'pulse');
     audio.play('scan');
-    const res = this.pulse.fire(this.world, this.player.pos);
+    const res = this.pulse.fire(this.world, this.player.pos, pulseRadius(ctx.state.suit.tool ?? 0));
     const parts = Object.entries(res.counts)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 4)
       .map(([n, c]) => `${c} ${n.replace(' Ore', '')}`);
-    ctx.hud.toast(parts.length ? `SCANNER: ${parts.join(' · ')} blocks, ${res.markers} marked` : 'SCANNER: no deposits within 28 m', parts.length ? 'good' : 'info', 4000);
+    ctx.hud.toast(parts.length ? `SCANNER: ${parts.join(' · ')} blocks, ${res.markers} marked` : `SCANNER: no deposits within ${pulseRadius(ctx.state.suit.tool ?? 0)} m`, parts.length ? 'good' : 'info', 4000);
   }
 
   private scan() {
@@ -1226,13 +1672,39 @@ export class SurfaceMode implements Mode {
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
     ].filter(Boolean);
-    const sig = this.wrecks?.nearestSignal(p.pos.x, p.pos.z);
+    const here = this.inShip ? this.shipPos : p.pos;
+    const look = this.camera.getWorldDirection(new THREE.Vector3());
+    const heading = Math.atan2(look.x, -look.z);
+    const bearingTo = (x: number, z: number) => {
+      const dx = this.wd(x - here.x),
+        dz = this.wd(z - here.z);
+      return { bearing: Math.atan2(dx, -dz), dist: Math.hypot(dx, dz) };
+    };
+    const marks: { glyph: string; color: string; bearing: number; dist?: number }[] = [];
+    if (this.kind === 'body') {
+      if (!this.inShip) marks.push({ glyph: '▲', color: '#5ae8ff', ...bearingTo(this.shipPos.x, this.shipPos.z) });
+      for (const b of this.bases ?? []) {
+        const m = bearingTo(b.x, b.z);
+        if (m.dist > 6) marks.push({ glyph: '■', color: '#7dff8a', ...m });
+      }
+      if (this.graveHere()) marks.push({ glyph: '●', color: '#ff4f6a', ...bearingTo(st.grave!.x, st.grave!.z) });
+      if (this.terrain) {
+        const lm = this.terrain.nearestLandmark(here.x, here.z, 400);
+        if (lm && lm.dist > 20) marks.push({ glyph: '▼', color: '#ffd27a', ...bearingTo(lm.lm.x, lm.lm.z) });
+      }
+    }
+    const sig = this.wrecks?.nearestSignal(here.x, here.z);
+    if (sig) marks.push({ glyph: '◆', color: '#ff8a2a', bearing: sig.bearing, dist: sig.dist });
+    ctx.hud.setCompass(this.kind === 'body' ? heading : null, marks);
     if (sig && sig.dist < 600) {
-      const rel = ((((sig.bearing - -p.yaw) % TAU_) + TAU_ * 1.5) % TAU_) - Math.PI;
+      const rel = ((((sig.bearing - heading) % TAU_) + TAU_ * 1.5) % TAU_) - Math.PI;
       const arrow = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'][((Math.round(rel / (Math.PI / 4)) % 8) + 8) % 8];
       lines.push(`SIGNAL ${arrow} ${Math.round(sig.dist)} m  (crashed ship)`);
     }
     if (this.base && !this.inShip) lines.push(`BASE ${this.baseName(this.base).toUpperCase()}${this.pressurised ? '  ·  PRESSURISED' : '  ·  UNSEALED'}`);
+    const job = this.jobs.line(ctx.state);
+    if (job) lines.push(job);
+    for (const t of this.jobs.check(ctx.state)) ctx.hud.toast(`JOB READY: ${t.toUpperCase()}. HAND IT IN AT A CANTINA.`, 'good', 4500);
     ctx.hud.setLeft(lines.join('\n'));
     const w = this.weather;
     const right = [
@@ -1248,7 +1720,7 @@ export class SurfaceMode implements Mode {
       ['LIFE SUPPORT', s.energy, s.energy < 0.3 ? 'red' : 'amber'],
       ['JETPACK', s.jet, 'amber'],
     ]);
-    ctx.hud.showCross(!this.inShip);
+    ctx.hud.showCross(!this.inShip && !this.driving);
   }
 
   private fx(dt: number) {
@@ -1260,6 +1732,7 @@ export class SurfaceMode implements Mode {
   }
 
   private saveLocation() {
+    if (this.holdLocation) return;
     const st = this.ctx.state;
     const p = this.player;
     if (!p || this.phase === 'loading') return;

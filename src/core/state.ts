@@ -8,12 +8,14 @@ export type Location =
   | { mode: 'space'; pos: [number, number, number]; quat: [number, number, number, number] };
 
 export interface Discovery {
-  kind: 'system' | 'planet' | 'species' | 'anomaly';
+  kind: 'system' | 'planet' | 'species' | 'anomaly' | 'landmark';
   name: string; // generated name
   customName?: string;
   at: number; // universe time
   value: number;
 }
+
+import type { Mission } from '../economy/missions';
 
 export interface GameState {
   version: 1;
@@ -29,13 +31,29 @@ export interface GameState {
   warpCells: number;
   /** Wreck sites you salvaged or claimed, by site id. */
   sites?: Record<string, 'salvaged' | 'claimed'>;
-  suit: { energy: number; shield: number; jet: number; upgrades: number };
+  suit: { energy: number; shield: number; jet: number; upgrades: number; /** mining tool marks (faster mining, wider scanner pulse) */ tool?: number };
   reputation: number[]; // per faction, -100..100
   discoveries: Record<string, Discovery>;
   visitedSystems: number[];
   market: Record<string, Record<string, number>>; // stationKey -> commodity -> stock delta (player trading moves prices)
   location: Location;
-  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number };
+  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number };
+  /** Accepted cantina jobs (economy/missions.ts). */
+  missions?: Mission[];
+  /** One-off milestones (boarded, orbit, docked...) for the first-steps guide. */
+  flags?: Record<string, boolean>;
+  /** Items dropped at your last death on foot, waiting at that spot. */
+  grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
+  /** Owns a planet rover (deployed with Y). */
+  rover?: boolean;
+  /** Plant pots the player placed: world|x,y,z -> universe time the crop was sown or last harvested. */
+  crops?: Record<string, number>;
+  /** Ruin caches already opened, by id. */
+  caches?: string[];
+  /** Milestone tiers already rewarded, by milestone id. */
+  milestones?: Record<string, number>;
+  /** First-steps guide ids already rewarded. */
+  guidePaid?: string[];
   /** Build-menu picks, most recent first (front of the hotbar). */
   hotbarPins?: number[];
   /** Player names for bases, keyed by BaseInfo.id (worldKey|x,y,z). The bases themselves live in the edit store. */
@@ -47,3 +65,12 @@ export const ITEM = {
   FUEL_CELL: 201,
   SHIELD_CELL: 202,
 } as const;
+
+/** Burn a carried fuel cell when the tank runs low. Each cell refills 40% of the tank. Returns true if one was used. */
+export function autoFuelCell(st: GameState, fuelCap: number): boolean {
+  if (st.shipFuel > fuelCap * 0.15 || (st.inventory[ITEM.FUEL_CELL] ?? 0) <= 0) return false;
+  st.inventory[ITEM.FUEL_CELL]--;
+  if (!st.inventory[ITEM.FUEL_CELL]) delete st.inventory[ITEM.FUEL_CELL];
+  st.shipFuel = Math.min(fuelCap, st.shipFuel + fuelCap * 0.4);
+  return true;
+}

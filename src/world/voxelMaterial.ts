@@ -13,7 +13,23 @@ export const worldUniforms = {
   uSunDir: { value: new THREE.Vector3(0, 1, 0) }, // toward the sun (moon is the opposite)
   uNightTint: { value: new THREE.Color(0.42, 0.52, 0.95) }, // moonlight colour
   uHasSun: { value: 1 }, // 0 inside stations: no directional light
+  // cloud deck shadows: the sky sets these to match its cloud layer (cover 0 = no shadows)
+  uCloudCover: { value: 0 },
+  uCloudStorm: { value: 0 },
+  uCloudSeed: { value: 0 },
+  uCloudY: { value: 136 },
 };
+
+/** GLSL: the cloud deck's density field, shared by the sky's cloud layer and the ground shadows. */
+export const CLOUD_GLSL = /* glsl */ `
+uniform float uCloudSeed;
+float cloudH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)) + uCloudSeed) * 43758.5453); }
+float cloudN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(cloudH(i), cloudH(i + vec2(1,0)), f.x), mix(cloudH(i + vec2(0,1)), cloudH(i + vec2(1,1)), f.x), f.y); }
+float cloudDens(vec2 c){ return cloudN(c * 0.11) * 0.6 + cloudN(c * 0.31) * 0.3 + cloudN(c * 0.9) * 0.1; }
+float cloudThreshold(float cover, float storm){ return 1.0 - mix(cover, 1.0, storm * 0.7) * 0.75; }
+vec2 cloudCellAt(vec2 xz, float t){ return floor((xz + vec2(t * 2.2, t * 0.7)) / 8.0); }
+`;
 
 /** GLSL: bend world position around the camera to fake a planet's curvature. */
 export const CURVE_GLSL = /* glsl */ `
@@ -66,6 +82,10 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
       uniform vec3 uNightTint;
       uniform float uHasSun;
       uniform float uTime;
+      uniform float uCloudCover;
+      uniform float uCloudStorm;
+      uniform float uCloudY;
+      ${CLOUD_GLSL}
       varying vec2 vSt;
       varying vec3 vInfo;
       varying vec4 vLight;
@@ -88,6 +108,12 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
         // sky light: bright sun-facing faces by day, a cold dim moonlight at night
         float sky = vLight.a * vLight.a;
         vec3 sunCol = mix(vec3(1.0), uSunTint, 0.35);
+        // cloud shadow: follow the ray toward the sun up to the cloud deck and test the same cells the sky draws
+        float shade = 0.0;
+        if (uCloudCover > 0.0 && sunD.y > 0.08 && vWorld.y < uCloudY) {
+          vec2 hit = vWorld.xz + sunD.xz * ((uCloudY - vWorld.y) / sunD.y);
+          shade = step(cloudThreshold(uCloudCover, uCloudStorm), cloudDens(cloudCellAt(hit, uTime)));
+        }
         vec3 dayAmb = sunCol * (0.78 + 0.34 * sunLam * uHasSun);
         vec3 nightAmb = uNightTint * (0.05 + 0.07 * moonLam * uHasSun);
         float d = mix(uDaylight, 1.0, 1.0 - uHasSun);
@@ -98,6 +124,8 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
         vec3 blk = vLight.rgb * vLight.rgb * 1.45;
         vec3 lit = max(amb, blk) + min(amb, blk) * 0.5 + 0.012;
         vec3 col = tex.rgb * vInfo.y * min(lit, vec3(1.4));
+        // shadowed ground loses most of its direct sun; lamps and glowing blocks are untouched
+        col *= 1.0 - shade * d * (0.22 + 0.2 * sunLam) * (1.0 - max(max(blk.r, blk.g), blk.b) * 0.6);
         if (vInfo.z > 0.5) col = tex.rgb * mix(1.05, 1.25, 1.0 - d);
         #ifdef TRANSPARENT_PASS
         // liquid / glass tops: pixel shimmer and a hard sun glint

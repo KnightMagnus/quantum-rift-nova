@@ -29,7 +29,7 @@ export interface ColumnInfo {
   poolLevel: number;
 }
 
-export type LandmarkKind = 'arch' | 'spire' | 'butte' | 'falls' | 'hoodoos' | 'ruins' | 'fossil' | 'crater';
+export type LandmarkKind = 'arch' | 'spire' | 'butte' | 'falls' | 'hoodoos' | 'ruins' | 'fossil' | 'crater' | 'outpost';
 export const LANDMARK_NAMES: Record<LandmarkKind, string> = {
   arch: 'Stone Arch',
   spire: 'Crystal Spire',
@@ -37,6 +37,7 @@ export const LANDMARK_NAMES: Record<LandmarkKind, string> = {
   falls: 'Cascade Butte',
   hoodoos: 'Hoodoo Cluster',
   ruins: 'Ancient Ruins',
+  outpost: 'Trading Outpost',
   fossil: 'Giant Fossil',
   crater: 'Impact Crater',
 };
@@ -454,9 +455,11 @@ export class TerrainGen {
             0.4 + (bname === 'Bone Plains' || arch === 'Ossuary' ? 4 : 0) + (dry ? 0.8 : 0),
             0.8,
           ];
-      const kind = r.weighted(kinds, w);
+      let kind = r.weighted(kinds, w);
+      // trading outposts come from their own roll, so adding them left every other landmark where it was
+      if (!col.ocean && p.special !== 'glitch' && col.height > p.seaLevel + 1 && hashFloat('outpost', p.seed, ci, cj) < 0.2) kind = 'outpost';
       lm = { kind, name: LANDMARK_NAMES[kind], x, z, y: col.height, r: 0, seed: r.int(0, 1 << 30) };
-      lm.r = { arch: 22, spire: 26, butte: 26, falls: 28, hoodoos: 18, ruins: 22, fossil: 34, crater: 34 }[kind];
+      lm.r = { arch: 22, spire: 26, butte: 26, falls: 28, hoodoos: 18, ruins: 22, fossil: 34, crater: 34, outpost: 13 }[kind];
       if (kind === 'falls') {
         // where the cascade lands: pick the side of the butte and sample the ground there once
         const rr = new Rng(lm.seed);
@@ -1021,6 +1024,53 @@ export class TerrainGen {
               if (bone) put(lx, y, lz, B.BONE);
             }
           }
+        break;
+      }
+      case 'outpost': {
+        // a levelled concrete apron, a small trading hut with a terminal, a lit landing pad and a beacon mast
+        for (let lz = z0; lz <= z1; lz++)
+          for (let lx = x0; lx <= x1; lx++) {
+            const d = Math.hypot(lx - ax, lz - az);
+            if (d > 11) continue;
+            for (let y = base + 1; y <= base + 10; y++) put(lx, y, lz, B.AIR);
+            for (let y = base - 8; y < base; y++) {
+              const i = idx(lx, y, lz);
+              if (y >= 1 && (out[i] === B.AIR || out[i] === B.LIQUID)) out[i] = B.STONE;
+            }
+            put(lx, base, lz, d > 10 ? B.GRAVEL : B.CONCRETE);
+          }
+        const hx0 = ax - 7,
+          hx1 = ax - 1,
+          hz0 = az - 3,
+          hz1 = az + 3;
+        for (let lz = hz0; lz <= hz1; lz++)
+          for (let lx = hx0; lx <= hx1; lx++) {
+            const wall = lx === hx0 || lx === hx1 || lz === hz0 || lz === hz1;
+            put(lx, base, lz, B.FLOOR);
+            put(lx, base + 5, lz, wall ? B.TRIM : B.HULL_DARK);
+            if (!wall) continue;
+            for (let y = base + 1; y <= base + 4; y++) {
+              const corner = (lx === hx0 || lx === hx1) && (lz === hz0 || lz === hz1);
+              const window = !corner && (y === base + 2 || y === base + 3) && (lx + lz) % 2 === 0;
+              put(lx, y, lz, corner ? B.PILLAR : window ? B.GLASS_FRAMED : B.HULL_WHITE);
+            }
+          }
+        // doorway facing the pad
+        for (let y = base + 1; y <= base + 3; y++) {
+          put(hx1, y, az, B.AIR);
+          put(hx1, y, az - 1, y === base + 3 ? B.HULL_WHITE : B.AIR);
+        }
+        put(hx0 + 1, base + 1, az, B.TERMINAL);
+        put(hx0 + 1, base + 1, az - 2, B.CRATE);
+        put(hx0 + 1, base + 1, az + 2, B.CRATE);
+        put(hx0 + 2, base + 1, az + 2, B.CRATE);
+        put(ax - 4, base + 4, az, B.LAMP);
+        // landing pad
+        for (let lz = az - 2; lz <= az + 2; lz++) for (let lx = ax + 3; lx <= ax + 7; lx++) put(lx, base, lz, B.PAD);
+        for (const [cx, cz] of [[ax + 2, az - 3], [ax + 8, az - 3], [ax + 2, az + 3], [ax + 8, az + 3]]) put(cx, base + 1, cz, B.LAMP_AMBER);
+        // beacon mast
+        for (let y = base + 6; y <= base + 11; y++) put(hx0, y, hz0, B.PILLAR);
+        put(hx0, base + 12, hz0, B.LAMP_AMBER);
         break;
       }
       case 'crater': {

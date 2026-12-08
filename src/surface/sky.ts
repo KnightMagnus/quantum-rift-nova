@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Rng, hash32 } from '../core/rng';
 import type { PlanetPalette } from '../world/planet';
-import { CURVE_GLSL, worldUniforms } from '../world/voxelMaterial';
+import { CURVE_GLSL, CLOUD_GLSL, worldUniforms } from '../world/voxelMaterial';
 import { quality } from '../core/quality';
 
 // Sky dome for planet surfaces: banded gradient with sun glow, blocky sun and moon, twinkling stars,
@@ -27,6 +27,7 @@ export class Sky {
   private moon: THREE.Mesh;
   private clouds: THREE.Mesh | null = null;
   private cloudMat: THREE.ShaderMaterial | null = null;
+  private cover = 0;
   private bodies: THREE.Mesh[] = [];
   private bodyDirs: THREE.Vector3[] = [];
   readonly sunDir = new THREE.Vector3(0, 1, 0);
@@ -144,7 +145,10 @@ export class Sky {
     this.moon.renderOrder = -8;
     this.group.add(this.moon);
 
-    if (cloudCover > 0.02) this.makeClouds(pal, seed, cloudCover);
+    worldUniforms.uCloudSeed.value = (seed % 997) * 1.37;
+    worldUniforms.uCloudY.value = CLOUD_Y;
+    this.cover = cloudCover > 0.02 ? cloudCover : 0;
+    if (this.cover) this.makeClouds(pal, seed, cloudCover);
 
     for (const b of others) {
       const m = new THREE.Mesh(
@@ -179,7 +183,7 @@ export class Sky {
         uNightTint: worldUniforms.uNightTint,
         uCover: { value: cover },
         uStorm: { value: 0 },
-        uSeed: { value: (seed % 997) * 1.37 },
+        uCloudSeed: worldUniforms.uCloudSeed,
       },
       vertexShader: `${CURVE_GLSL}
         varying vec3 vW; varying float vDist;
@@ -191,15 +195,12 @@ export class Sky {
           gl_Position = projectionMatrix * viewMatrix * c;
         }`,
       fragmentShader: `varying vec3 vW; varying float vDist;
-        uniform float uTime, uDaylight, uCover, uStorm, uSeed; uniform vec3 uSunDir, uSunCol, uFogColor, uNightTint;
-        float hh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)) + uSeed) * 43758.5453); }
-        float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hh(i), hh(i + vec2(1,0)), f.x), mix(hh(i + vec2(0,1)), hh(i + vec2(1,1)), f.x), f.y); }
-        float dens(vec2 c){ return vn(c * 0.11) * 0.6 + vn(c * 0.31) * 0.3 + vn(c * 0.9) * 0.1; }
+        uniform float uTime, uDaylight, uCover, uStorm; uniform vec3 uSunDir, uSunCol, uFogColor, uNightTint;
+        ${CLOUD_GLSL}
+        float dens(vec2 c){ return cloudDens(c); }
         void main(){
-          vec2 p = vW.xz + vec2(uTime * 2.2, uTime * 0.7);
-          vec2 cell = floor(p / 8.0);
-          float th = 1.0 - mix(uCover, 1.0, uStorm * 0.7) * 0.75;
+          vec2 cell = cloudCellAt(vW.xz, uTime);
+          float th = cloudThreshold(uCover, uStorm);
           if (dens(cell) < th) discard;
           // edge cells read as the cloud's side: a darker rim gives the slabs some thickness
           float edge = 0.0;
@@ -249,6 +250,8 @@ export class Sky {
       this.cloudMat.uniforms.uStorm.value = storm;
       this.clouds.visible = quality.high;
     }
+    worldUniforms.uCloudCover.value = this.clouds && quality.high ? this.cover : 0;
+    worldUniforms.uCloudStorm.value = storm;
     (this.sun.material as THREE.MeshBasicMaterial).transparent = true;
     (this.sun.material as THREE.MeshBasicMaterial).opacity = 1 - storm * 0.7;
     const rot = new THREE.Matrix4().makeRotationZ(a * 0.97);

@@ -1,3 +1,4 @@
+import { settings } from '../core/settings';
 import * as THREE from 'three';
 import type { VoxelWorld, RayHit } from '../world/world';
 import { BLOCKS, B, ATLAS_COLS, ATLAS_ROWS, TILE_PX, itemOf, orientBlock, yawToFacing, doorUpper, isDoorPart, isToggleable } from '../core/blocks';
@@ -9,6 +10,8 @@ import { applyCurvature } from '../world/voxelMaterial';
 import { collisionBoxes, type Box } from '../world/shapes';
 import { buildHumanoid, ASTRONAUT, type Humanoid } from '../actors/humanoid';
 
+/** mining speed gained per tool mark */
+export const TOOL_SPEED = 0.3;
 const FULL_CELL: Box[] = [{ min: [0, 0, 0], max: [1, 1, 1] }];
 
 // First-person explorer: walk, jump, jetpack, swim, mine, place.
@@ -22,6 +25,8 @@ export class Player {
   readonly pos = new THREE.Vector3();
   readonly vel = new THREE.Vector3();
   yaw = 0;
+  /** Props that are not world blocks (wreck hulls) but should block movement like full cells. */
+  extraSolid: ((x: number, y: number, z: number) => boolean) | null = null;
   pitch = 0;
   onGround = false;
   inLiquid = false;
@@ -113,8 +118,9 @@ export class Player {
     for (let by = y0; by <= y1; by++)
       for (let bz = z0; bz <= z1; bz++)
         for (let bx = x0; bx <= x1; bx++) {
-          if (!this.world.solidAt(bx, by, bz)) continue;
-          const id = this.world.getBlock(bx, by, bz);
+          const prop = !this.world.solidAt(bx, by, bz);
+          if (prop && !this.extraSolid?.(bx, by, bz)) continue;
+          const id = prop ? -1 : this.world.getBlock(bx, by, bz);
           const d = BLOCKS[id];
           const boxes = id >= 0 ? collisionBoxes(id) : FULL_CELL;
           for (const b of boxes) {
@@ -148,8 +154,8 @@ export class Player {
   update(dt: number, lookEnabled: boolean) {
     const inp = this.input;
     if (lookEnabled && inp.locked) {
-      this.yaw -= inp.mouseDX * 0.0024;
-      this.pitch -= inp.mouseDY * 0.0024;
+      this.yaw -= inp.mouseDX * 0.0024 * settings.sens;
+      this.pitch -= inp.mouseDY * 0.0024 * settings.sens * (settings.invertY ? -1 : 1);
       this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch));
     }
     if (!this.frozen) this.physics(dt);
@@ -178,6 +184,7 @@ export class Player {
       this.body.animate(dt, this.onGround ? Math.hypot(this.vel.x, this.vel.z) : 0);
     }
     this.camera.aspect = innerWidth / innerHeight;
+    this.camera.fov = settings.fov;
     this.camera.updateProjectionMatrix();
     if (lookEnabled) this.interact(dt);
     else this.highlight.visible = false;
@@ -317,7 +324,7 @@ export class Player {
         this.mineProgress = 0;
       }
       if (def.hardness !== Infinity) {
-        this.mineProgress += dt;
+        this.mineProgress += dt * (1 + TOOL_SPEED * (this.state.suit.tool ?? 0));
         if (Math.random() < dt * 10) audio.play('mine', 0.5, 0.9 + Math.random() * 0.3);
         const t = Math.min(1, this.mineProgress / def.hardness);
         const s = 1.004 - t * 0.5;

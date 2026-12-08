@@ -111,5 +111,5 @@ describe('station generator', () => {
     const sys = systems[0];
     const shapes = archs.map((archetype) => JSON.stringify(stationLayout(stationParams({ ...sys.stations[0], archetype }, sys)).rooms.map((r) => [r.kind, r.x0, r.z0, r.y])));
     expect(new Set(shapes).size).toBeGreaterThanOrEqual(4);
-  });
+  }, 20_000); // builds every station archetype: about 2 s locally, slower on shared CI runners
 });

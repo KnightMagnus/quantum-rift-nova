@@ -119,8 +119,8 @@ export const GOODS: Good[] = [
   g(TG.SALVAGE, 'Hull Salvage', 30, 'trade', [], ['Industrial', 'Mining'], { desc: 'Scrap from wrecks. Somebody wants it.' }),
   // consumables
   g(ITEM.WARP_CELL, 'Warp Cell', 160, 'item', ['Rift Research'], [], { everywhere: true, desc: 'One jump between stars.' }),
-  g(ITEM.FUEL_CELL, 'Fuel Cell', 25, 'item', ['Industrial', 'Mining'], [], { everywhere: true, desc: 'Refills thruster and pulse fuel.' }),
-  g(ITEM.SHIELD_CELL, 'Shield Cell', 40, 'item', ['High Tech'], [], { everywhere: true, desc: 'Recharges your suit shield.' }),
+  g(ITEM.FUEL_CELL, 'Fuel Cell', 25, 'item', ['Industrial', 'Mining'], [], { everywhere: true, desc: 'Refills 40% of the ship tank, loaded automatically when fuel drops below 15%.' }),
+  g(ITEM.SHIELD_CELL, 'Shield Cell', 40, 'item', ['High Tech'], [], { everywhere: true, desc: 'Fully recharges your suit shield (press R).' }),
 ];
 
 const byId = new Map<number, Good>(GOODS.map((x) => [x.id, x]));

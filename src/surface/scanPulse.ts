@@ -6,7 +6,9 @@ import { applyCurvature } from '../world/voxelMaterial';
 // Suit scanner pulse (Q): a ring of light sweeps out from the player, then pixel markers hang over the
 // nearest ore deposits for a while. Deposits are clustered into 4-block cells so a vein reads as one marker.
 
-const RADIUS = 28;
+const BASE_RADIUS = 28;
+/** Radius grows by 6 blocks per tool mark. */
+export const pulseRadius = (toolMarks = 0) => BASE_RADIUS + 6 * toolMarks;
 const LIFE = 24; // seconds the markers stay up
 const SWEEP = 1.2; // seconds for the ring to reach full size
 export const SCAN_COOLDOWN = 6;
@@ -67,7 +69,11 @@ export class ScanPulse {
   }
 
   /** Fire a pulse from `origin`. Returns what was found (also shown as markers). */
-  fire(world: VoxelWorld, origin: THREE.Vector3): ScanResult {
+  private radius = BASE_RADIUS;
+
+  fire(world: VoxelWorld, origin: THREE.Vector3, radius = BASE_RADIUS): ScanResult {
+    this.radius = radius;
+    const RADIUS = radius;
     this.clearMarkers();
     this.origin.copy(origin);
     this.t = 0;
@@ -113,7 +119,7 @@ export class ScanPulse {
     const k = Math.min(1, this.t / SWEEP);
     this.ring.visible = k < 1;
     if (this.ring.visible) {
-      const r = 1 + k * RADIUS;
+      const r = 1 + k * this.radius;
       this.ring.position.set(this.origin.x, this.origin.y + 0.2, this.origin.z);
       this.ring.scale.setScalar(r);
       this.ringMat.opacity = 0.65 * (1 - k);
@@ -121,7 +127,7 @@ export class ScanPulse {
     const fade = this.t > LIFE - 3 ? Math.max(0, (LIFE - this.t) / 3) : 1;
     for (const m of this.markers) {
       // markers pop in as the ring passes them, then bob gently; size stays readable at range
-      m.visible = m.userData.dist <= k * RADIUS && fade > 0;
+      m.visible = m.userData.dist <= k * this.radius && fade > 0;
       const d = m.position.distanceTo(cam);
       m.scale.setScalar(Math.max(0.6, d * 0.045));
       m.material.opacity = fade * (Math.floor(this.t * 4) % 6 === 0 ? 0.6 : 1);
