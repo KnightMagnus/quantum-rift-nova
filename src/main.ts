@@ -14,7 +14,7 @@ import { B } from './core/blocks';
 import { hash32 } from './core/rng';
 import { makeMode, openTrade, defaultShip, shipStats } from './integration';
 import { settings, saveSettings, onSettings } from './core/settings';
-import { GUIDE, GUIDE_REWARD, nextStep, collectGuide } from './core/guide';
+import { GUIDE, GUIDE_REWARD, nextStep, collectGuide, MILESTONES, TIER_NAMES, tierOf, tierReward, collectMilestones } from './core/guide';
 import { missionProgress } from './economy/missions';
 
 const SLOTS = ['slot1', 'slot2', 'slot3'];
@@ -346,6 +346,12 @@ function journal() {
     'JOURNAL',
     `<h3>JOBS</h3>${jobs ? `<table>${jobs}</table>` : '<p class="muted">No jobs. Every station cantina has a job board.</p>'}
      <h3>FIRST STEPS</h3><table>${steps}</table>
+     <h3>MILESTONES</h3><table>${MILESTONES.map((m) => {
+       const t = tierOf(m, st);
+       const next = m.tiers[t];
+       const medals = TIER_NAMES.map((n, i) => `<span class="${i < t ? 'good' : 'muted'}">${i < t ? '■' : '□'}</span>`).join('');
+       return `<tr><td>${medals}</td><td>${m.name}</td><td class="muted">${next === undefined ? 'complete' : `${Math.min(m.value(st), next).toLocaleString()} / ${next.toLocaleString()} ${m.unit}`}</td></tr>`;
+     }).join('')}</table>
      <h3>DISCOVERIES</h3><p>${byKind('planet').length} worlds · ${byKind('species').length} species · ${byKind('anomaly').length} anomalies · ${st.visitedSystems.length} systems visited</p>
      ${recent ? `<table>${recent}</table>` : ''}
      <h3>RECORD</h3><p>Mined ${s.mined} · placed ${s.placed} · scans ${s.scans} · jumps ${s.jumps} · ships destroyed ${s.kills} (pirates ${s.pirates ?? 0}) · jobs done ${s.jobs ?? 0}</p>
@@ -385,7 +391,12 @@ function frame(now: number) {
   if (guideTimer > 0.5) {
     guideTimer = 0;
     for (const g of collectGuide(state)) hud.toast(`DONE: ${g.text.toUpperCase()}  +${GUIDE_REWARD} cr`, 'good', 3500);
-    const next = settings.guide ? nextStep(state) : null;
+    for (const [m, t] of collectMilestones(state)) {
+      hud.toast(`MILESTONE: ${m.name.toUpperCase()} ${TIER_NAMES[t].toUpperCase()}  ·  ${m.tiers[t].toLocaleString()} ${m.unit}  +${tierReward(t)} cr`, 'good', 5000);
+      audio.play('complete');
+    }
+    const where = current.name === 'space' ? 'space' : current.name === 'surface' ? ((current as SurfaceMode).inStation ? 'station' : 'planet') : undefined;
+    const next = settings.guide && where ? nextStep(state, where) : null;
     hud.setGuide(next && !hud.panelOpen ? next.text : null, next?.hint);
   }
   if (input.pressed('KeyM')) hud.toast(audio.toggleMute() ? 'MUTED' : 'SOUND ON');

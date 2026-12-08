@@ -40,3 +40,17 @@ describe('fuel cells', () => {
     expect(autoFuelCell(st, 100)).toBe(false);
   });
 });
+
+import { MILESTONES, collectMilestones, tierReward } from '../src/core/guide';
+describe('milestones', () => {
+  it('pay each tier once, including several tiers at once', () => {
+    const st = fresh();
+    (st as unknown as { visitedSystems: number[] }).visitedSystems = [0];
+    st.stats.mined = 1500;
+    const got = collectMilestones(st).map(([m, t]) => `${m.id}:${t}`);
+    expect(got).toEqual(['miner:0', 'miner:1']);
+    expect(st.credits).toBe(tierReward(0) + tierReward(1));
+    expect(collectMilestones(st)).toEqual([]);
+    expect(MILESTONES.every((m) => m.tiers.length === 3)).toBe(true);
+  });
+});

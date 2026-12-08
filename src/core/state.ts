@@ -44,6 +44,8 @@ export interface GameState {
   flags?: Record<string, boolean>;
   /** Items dropped at your last death on foot, waiting at that spot. */
   grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
+  /** Milestone tiers already rewarded, by milestone id. */
+  milestones?: Record<string, number>;
   /** First-steps guide ids already rewarded. */
   guidePaid?: string[];
   /** Build-menu picks, most recent first (front of the hotbar). */

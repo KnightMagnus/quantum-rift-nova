@@ -360,6 +360,11 @@ export class SurfaceMode implements Mode {
     return false;
   }
 
+  /** true inside a station interior, false on a planet */
+  get inStation(): boolean {
+    return this.kind === 'station';
+  }
+
   /** Shortest wrapped delta (planets wrap; stations don't). */
   private wd(d: number): number {
     if (!this.world || !this.world.wraps) return d;
