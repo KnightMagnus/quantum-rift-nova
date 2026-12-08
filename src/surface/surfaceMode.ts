@@ -63,6 +63,19 @@ function cantinaTips(system: string, bodies: string[], faction: string): string[
   ];
 }
 
+const SMALL_TALK = [
+  'The cantina board changes every ten minutes. The good jobs go fast.',
+  'Crashed ships throw an orange beacon. Follow it before somebody else does.',
+  'Ruins always hide something at the foot of the monolith.',
+  'A rover from the outfitter beats walking. Press Y once you own one.',
+  'Ships land at planet outposts too. Some of them are cheap.',
+  'Fuel cells load themselves when your tank runs low. Carry a few.',
+  'If a creature comes at you, hold your mining beam on it. They hate that.',
+  'Drop where you fall and the suit keeps a beacon on your stuff. Go back for it.',
+  'I heard the galaxy has a centre. Nobody I know has been.',
+  'Hangar control gets twitchy if you come in fast. Below thirty, friend.',
+];
+
 // On-foot + low-altitude flight mode for planets and station interiors.
 
 const ASCENT_Y = 150;
@@ -1296,6 +1309,17 @@ export class SurfaceMode implements Mode {
         const w = this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)!;
         prompt = `[E] Crashed ${w.offer.cls.toLowerCase()}: ${w.offer.bp.name}`;
         if (E) this.openWreck(w.site, w.offer);
+      } else if (this.life && !ctx.hud.panelOpen && !this.life.kioskAt(p.pos) && !this.life.parkedNear(p.pos) && this.life.walkerNear(p.pos) >= 0) {
+        const wi = this.life.walkerNear(p.pos);
+        prompt = '[E] Talk';
+        if (E) {
+          this.life.holdWalker(wi, p.pos, 5);
+          const sys = ctx.system();
+          const lines = [...cantinaTips(sys.name, sys.bodies.map((b) => b.name), FACTIONS[sys.faction]?.name ?? 'the locals'), ...SMALL_TALK];
+          const line = lines[hash32('talk', wi, Math.floor(ctx.state.time / 20)) % lines.length];
+          audio.play('hail', 0.5);
+          ctx.hud.toast(`"${line}"`, 'info', 5000);
+        }
       } else if (this.life && !ctx.hud.panelOpen && (this.life.kioskAt(p.pos) || this.life.parkedNear(p.pos))) {
         const k = this.life.kioskAt(p.pos);
         if (k) {

@@ -209,6 +209,29 @@ export class StationLife {
     }
   }
 
+  /** Index of a walker within reach of the player, if any. The walker stops and turns to face the player. */
+  walkerNear(p: THREE.Vector3, reach = 2.4): number {
+    let best = -1,
+      bd = reach;
+    this.walkers.forEach((w, i) => {
+      const d = Math.hypot(p.x - w.pos.x, p.z - w.pos.z);
+      if (d < bd && Math.abs(p.y - w.pos.y) < 2) {
+        bd = d;
+        best = i;
+      }
+    });
+    return best;
+  }
+
+  /** Hold a walker in place facing a point for a few seconds (someone is talking to them). */
+  holdWalker(i: number, face: THREE.Vector3, seconds = 4) {
+    const w = this.walkers[i];
+    if (!w) return;
+    w.wait = Math.max(w.wait, seconds);
+    w.target.copy(w.pos);
+    w.fig.root.rotation.y = Math.atan2(face.x - w.pos.x, face.z - w.pos.z) + Math.PI;
+  }
+
   /** The kiosk the player is standing at, if any. */
   kioskAt(p: THREE.Vector3): Kiosk | null {
     for (const k of this.layout.kiosks) if (Math.hypot(p.x - k.front[0], p.z - k.front[2]) < 2.2 && Math.abs(p.y - k.front[1]) < 2) return k;
