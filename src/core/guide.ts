@@ -76,7 +76,7 @@ export const MILESTONES: Milestone[] = [
   { id: 'voyager', name: 'Voyager', unit: 'systems visited', tiers: [3, 10, 30], value: (st) => st.visitedSystems.length },
   { id: 'jobs', name: 'Contractor', unit: 'jobs done', tiers: [1, 10, 50], value: (st) => st.stats.jobs ?? 0 },
   { id: 'bounty', name: 'Bounty Hunter', unit: 'pirates destroyed', tiers: [1, 10, 50], value: (st) => st.stats.pirates ?? 0 },
-  { id: 'salvage', name: 'Scavenger', unit: 'wrecks salvaged or claimed', tiers: [1, 5, 20], value: (st) => Object.keys(st.sites ?? {}).length },
+  { id: 'salvage', name: 'Scavenger', unit: 'wrecks salvaged or claimed', tiers: [1, 5, 20], value: (st) => Object.keys(st.sites ?? {}).filter((k) => !k.startsWith('derelict:')).length + (st.stats.derelicts ?? 0) },
   { id: 'rich', name: 'Magnate', unit: 'credits held', tiers: [5000, 50000, 500000], value: (st) => Math.floor(st.credits) },
 ];
 

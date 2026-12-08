@@ -54,3 +54,15 @@ describe('milestones', () => {
     expect(MILESTONES.every((m) => m.tiers.length === 3)).toBe(true);
   });
 });
+
+describe('scavenger milestone', () => {
+  it('counts a derelict once, not each of its caches', async () => {
+    const { MILESTONES } = await import('../src/core/guide');
+    const m = MILESTONES.find((x) => x.id === 'salvage')!;
+    const st = fresh();
+    st.sites = { 'wreck:1:0': 'salvaged', 'derelict:9:0': 'salvaged', 'derelict:9:1': 'salvaged', 'derelict:9:2': 'salvaged' };
+    expect(m.value(st)).toBe(1);
+    st.stats.derelicts = 1;
+    expect(m.value(st)).toBe(2);
+  });
+});
