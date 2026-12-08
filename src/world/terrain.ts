@@ -1,7 +1,7 @@
 import { createNoise3D, createNoise4D, type NoiseFunction3D, type NoiseFunction4D } from 'simplex-noise';
 import { Rng, hash32, hashFloat } from '../core/rng';
-import { B } from '../core/blocks';
-import { CHUNK, HEIGHT, STYLES, type PlanetParams, type Biome } from './planet';
+import { B, BLOCKS } from '../core/blocks';
+import { CHUNK, HEIGHT, STYLES, cavernous, type PlanetParams, type Biome } from './planet';
 
 // Terrain generation for a "fake" planet: a flat world that wraps on both axes.
 // Wrapping is seamless because 2D fields are sampled on a 4D torus, and every
@@ -108,6 +108,9 @@ export class TerrainGen {
   private liquidBlock: number;
   private hasSea: boolean;
   private maxFlora: number;
+  /** big cave networks with sinkhole entrances (planet trait) */
+  readonly cavernous: boolean;
+  private n3g: NoiseFunction3D;
 
   constructor(p: PlanetParams) {
     this.p = p;
@@ -124,6 +127,8 @@ export class TerrainGen {
     this.n3c = createNoise3D(mk('n3c'));
     this.n3o = createNoise3D(mk('n3o'));
     this.n3o2 = createNoise3D(mk('n3o2'));
+    this.n3g = createNoise3D(mk('n3g'));
+    this.cavernous = cavernous(p);
     const r = new Rng(hash32('biome-centers', p.seed));
     // Land biome centres in (temperature, moisture) space follow each template's climate,
     // re-centred and spread so every biome gets a share of the planet.
@@ -530,6 +535,8 @@ export class TerrainGen {
     const cheeseThr = 0.78 - 0.18 * caves;
     const rich = p.oreRichness;
     const [mFe, mLu, mAu] = this.oreMix;
+    const cav = this.cavernous;
+    const galleryY = Math.max(18, p.lakeLevel + 8);
 
     for (let lz = 0; lz < CHUNK; lz++) {
       for (let lx = 0; lx < CHUNK; lx++) {
@@ -552,8 +559,11 @@ export class TerrainGen {
         const vivid = biome.style === 'terrace' || biome.name === 'Bone Plains' || p.archetype === 'Badlands';
         const bands = vivid ? this.bandsVivid : this.bandsSoft;
         const warp = Math.floor(this.n3(wx / 60, 7.7, wz / 60) * 3) + 8;
-        const mouth = h > sea + 3 && this.n3c(wx / 40, 91.3, wz / 40) > 0.5;
+        const mouth = h > sea + 3 && this.n3c(wx / 40, 91.3, wz / 40) > (cav ? 0.35 : 0.5);
         const crust = mouth ? -1 : h < sea + 3 ? 6 : 3;
+        // sinkholes: round shafts from the surface straight down into the network
+        const shaft = cav && h > sea + 3 ? this.n3g(wx / 70, 17.1, wz / 70) : -1;
+        const shaftFloor = shaft > 0.62 ? Math.max(8, Math.min(h - 6, galleryY - 2)) : HEIGHT;
         const deepB = 4 + (hash32('deep', p.seed, wx, wz) & 3);
         const top_y = Math.max(h, sea, col.poolLevel);
         for (let y = 0; y <= top_y; y++) {
@@ -567,8 +577,18 @@ export class TerrainGen {
 
           if (y < h && y > 2 && b !== B.CORE) {
             // ---- caves: spaghetti tunnels + cheese caverns, flooded below the lake level ----
-            let carve = false;
-            if (y < h - crust) {
+            let carve = y >= shaftFloor;
+            if (!carve && cav && y > 6 && y < h - 4) {
+              // galleries: wide winding tunnels in a band around galleryY, plus tall halls where two sheets cross
+              const g1 = this.n3g(wx / 44, y / 16, wz / 44);
+              const band = 1 - Math.abs(y - galleryY) / 16;
+              if (band > 0 && Math.abs(g1) < 0.09 * band + 0.02) carve = true;
+              else if (band > 0.3) {
+                const g2 = this.n3b(wx / 70, y / 26, wz / 70);
+                if (g2 > 0.55 - 0.15 * band) carve = true;
+              }
+            }
+            if (!carve && y < h - crust) {
               const a = this.n3(wx / 26, y / 14, wz / 26);
               if (a < spw && a > -spw) {
                 const a2 = this.n3b(wx / 26, y / 14, wz / 26);
@@ -627,6 +647,7 @@ export class TerrainGen {
       }
     }
 
+    if (cav) this.lightCaves(out, cols, ox, oz);
     this.carveChambers(out, ox, oz);
 
     if (p.special === 'glitch') {
@@ -679,6 +700,26 @@ export class TerrainGen {
   }
 
   // ---------- underground chambers ----------
+  /** Glow bulbs on cave floors and geode crystals in the ceilings, so the networks aren't pitch black. */
+  private lightCaves(out: Uint8Array, cols: ColumnInfo[], ox: number, oz: number) {
+    const S = CHUNK + 2;
+    const p = this.p;
+    for (let lz = 0; lz < CHUNK; lz++)
+      for (let lx = 0; lx < CHUNK; lx++) {
+        const h = cols[(lz + 1) * S + lx + 1].height;
+        const wx = ox + lx,
+          wz = oz + lz;
+        for (let y = 3; y < h - 4 && y < HEIGHT - 1; y++) {
+          if (out[idx(lx, y, lz)] !== B.AIR) continue;
+          const below = out[idx(lx, y - 1, lz)],
+            above = out[idx(lx, y + 1, lz)];
+          const solid = (b: number) => b !== B.AIR && b !== B.LIQUID && !BLOCKS[b]?.liquid;
+          if (solid(below) && hashFloat('cbulb', p.seed, wx, y, wz) < 0.03) out[idx(lx, y, lz)] = B.BULB;
+          else if (solid(above) && hashFloat('cgeo', p.seed, wx, y, wz) < 0.025) out[idx(lx, y + 1, lz)] = hashFloat('cgl', p.seed, wx, y, wz) < 0.25 ? B.LUMITE : B.CRYSTAL;
+        }
+      }
+  }
+
   private carveChambers(out: Uint8Array, ox: number, oz: number) {
     const p = this.p;
     const cs = this.cellSize;

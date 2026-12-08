@@ -1,6 +1,7 @@
 import { MissionTracker } from '../economy/missions';
 import { autoFuelCell, ITEM } from '../core/state';
 import { CargoPods, podLoot } from './cargoPods';
+import { cavernous } from '../world/planet';
 import { derelictFor, derelictLayout, cacheId } from '../station/derelict';
 import { buildDerelictModel } from './derelictModel';
 import { plotRoute } from '../galaxy/route';
@@ -1419,7 +1420,7 @@ export class SpaceMode implements Mode {
         const d = sp.distanceTo(p);
         if (t.kind === 'body') {
           const b = v.bodies[t.index].body;
-          right = `TARGET  ${b.name.toUpperCase()}\n${b.kind.toUpperCase()}  ${b.params.archetype.toUpperCase()}${b.rings ? '  RINGED' : ''}\nGRAV ${b.params.gravity}  HAZARD ${b.params.hazard.toUpperCase()}\nDIST ${fmtD(d - b.radius)}`;
+          right = `TARGET  ${b.name.toUpperCase()}\n${b.kind.toUpperCase()}  ${b.params.archetype.toUpperCase()}${b.rings ? '  RINGED' : ''}${cavernous(b.params) ? '  CAVES' : ''}\nGRAV ${b.params.gravity}  HAZARD ${b.params.hazard.toUpperCase()}\nDIST ${fmtD(d - b.radius)}`;
         } else if (t.kind === 'station') {
           const s = sys.stations[t.index];
           right = `TARGET  ${s.name.toUpperCase()}\nSTATION  ${s.economy.toUpperCase()}  ${s.archetype.toUpperCase()}\nREP ${Math.round(st.reputation[sys.faction] ?? 0)}\nDIST ${fmtD(d)}`;

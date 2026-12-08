@@ -1,4 +1,4 @@
-import { Rng, hash32 } from '../core/rng';
+import { Rng, hash32, hashFloat } from '../core/rng';
 import { B } from '../core/blocks';
 
 // Planet description: pure data, derived only from the planet seed.
@@ -241,6 +241,13 @@ function pickTemplates(r: Rng, arch: Archetype, n: number, aquatic: boolean): Te
     out.push(t);
   }
   return out;
+}
+
+/** Cave-network worlds: big connected tunnels and galleries with sinkhole entrances. Seeded apart from the
+ *  rest of the planet roll so adding the trait left every other parameter where it was. */
+export const CAVERNOUS_CHANCE = 0.3;
+export function cavernous(p: Pick<PlanetParams, 'seed' | 'special'>): boolean {
+  return !p.special && hashFloat('cavernous', p.seed) < CAVERNOUS_CHANCE;
 }
 
 export function makePlanet(seed: number, opts: { size?: number; special?: 'ringworld' | 'glitch' } = {}): PlanetParams {
