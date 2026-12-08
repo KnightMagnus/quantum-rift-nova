@@ -64,7 +64,7 @@ export function offersFor(sys: StarSystem, stationIndex: number, time: number): 
     const id = `job:${station.seed}:${slot}:${kind}`;
     const base = { id, kind, system: sys.id, giver: station.name, rep: 3 };
     if (kind === 'deliver') {
-      const others = sys.stations.filter((s) => s.index !== stationIndex);
+      const others = sys.stations.filter((s) => s.index !== stationIndex && !s.carrier);
       if (!others.length) continue;
       const to = others[r.int(0, others.length - 1)];
       const item = CARGO[r.int(0, CARGO.length - 1)];

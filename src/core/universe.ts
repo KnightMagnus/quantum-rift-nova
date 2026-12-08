@@ -111,7 +111,7 @@ export interface Body {
   rings?: Rings;
 }
 
-export type StationArchetype = 'wheel' | 'spire' | 'cluster' | 'frame' | 'rock';
+export type StationArchetype = 'wheel' | 'spire' | 'cluster' | 'frame' | 'rock' | 'carrier';
 
 export interface StationInfo {
   index: number;
@@ -124,6 +124,8 @@ export interface StationInfo {
   economy: Economy;
   /** Exterior model + interior layout family. */
   archetype: StationArchetype;
+  /** The player's capital ship, appended to the system it is parked in. Its position is fixed, not orbital. */
+  carrier?: { pos: [number, number, number]; yaw: number };
 }
 
 export interface StarSystem extends SystemStub {
@@ -565,8 +567,21 @@ export function bodyPosition(sys: StarSystem, index: number, t: number, out: [nu
   return out;
 }
 
+/** The system with the player's capital ship appended as its last station (the ship's state object is shared, so moves show live). */
+export function withCarrier(sys: StarSystem, c: { name: string; seed: number; pos: [number, number, number]; yaw: number } | null): StarSystem {
+  if (!c) return sys;
+  const info: StationInfo = { index: sys.stations.length, seed: c.seed, name: c.name, orbitBody: -1, orbitRadius: 0, orbitSpeed: 0, phase: 0, economy: sys.economy, archetype: 'carrier', carrier: c };
+  return { ...sys, stations: [...sys.stations, info] };
+}
+
 export function stationPosition(sys: StarSystem, index: number, t: number, out: [number, number, number] = [0, 0, 0]): [number, number, number] {
   const s = sys.stations[index];
+  if (s.carrier) {
+    out[0] = s.carrier.pos[0];
+    out[1] = s.carrier.pos[1];
+    out[2] = s.carrier.pos[2];
+    return out;
+  }
   const a = s.phase + t * s.orbitSpeed;
   let px = 0,
     pz = 0;

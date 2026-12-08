@@ -135,7 +135,7 @@ function stationPalette(seed: number, faction = 0, archetype: StationArchetype =
 export function stationParams(info: StationInfo, sys: StarSystem): StationParams {
   const r = new Rng(hash32('station-size', info.seed));
   const archetype: StationArchetype = info.archetype ?? 'cluster';
-  const grid = archetype === 'wheel' ? 5 : archetype === 'frame' ? r.int(5, 6) : r.int(4, 5);
+  const grid = archetype === 'wheel' ? 5 : archetype === 'frame' ? r.int(5, 6) : archetype === 'carrier' ? 4 : r.int(4, 5);
   const blocks = grid * CELL + EXTRA + MARGIN * 2;
   return {
     kind: 'station',
@@ -337,7 +337,7 @@ export function stationPlan(p: StationParams): StationPlan {
   const hit = planCache.get(key);
   if (hit) return hit;
   const r = new Rng(hash32('station-plan', p.seed));
-  const { cells, links, forced } = arch === 'frame' ? growSpine(r, grid) : arch === 'wheel' ? growRing(r, grid) : growRandom(r, grid);
+  const { cells, links, forced } = arch === 'frame' || arch === 'carrier' ? growSpine(r, grid) : arch === 'wheel' ? growRing(r, grid) : growRandom(r, grid);
   // assign room kinds: market next to the hangar, then the rest in shuffled order
   const kinds: RoomKind[] = cells.map(() => 'hab');
   kinds[0] = 'hangar';

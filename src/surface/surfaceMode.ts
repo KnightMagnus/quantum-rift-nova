@@ -13,7 +13,7 @@ import { worldUniforms, applyCurvature } from '../world/voxelMaterial';
 import { TerrainGen } from '../world/terrain';
 import type { PlanetParams } from '../world/planet';
 import type { StationParams } from '../station/stationGen';
-import { worldKeys, bodyPosition, FACTIONS } from '../core/universe';
+import { worldKeys, bodyPosition, FACTIONS, stationPosition } from '../core/universe';
 import { B, BLOCKS, FLORA_BLOCKS } from '../core/blocks';
 import { audio } from '../core/audio';
 import { hash32, hashFloat, Rng } from '../core/rng';
@@ -34,6 +34,7 @@ import type { SaleShip } from '../ship/forSale';
 import { stationLayout, type Kiosk } from '../station/stationGen';
 import { swapPrice, tradeInValue, specLine } from '../ship/forSale';
 import { cargoCapacity, cargoUsed, TG } from '../economy/goods';
+import { esc } from '../ui/hud';
 import { cropGrowth } from './crops';
 import { Meteors } from './meteors';
 import { disposeShipMesh } from '../ship/shipMesh';
@@ -66,6 +67,8 @@ function cantinaTips(system: string, bodies: string[], faction: string): string[
 }
 
 const SHIP_CALL_FUEL = 2;
+export const CARRIER_PRICE = 60000;
+const CARRIER_NAME_HINT = 'long-hull carrier';
 
 function compassWord(b: number) {
   return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((((b % TAU_) + TAU_) % TAU_) / (TAU_ / 8)) % 8];
@@ -796,9 +799,37 @@ export class SurfaceMode implements Mode {
     const el = ctx.hud.openPanel(
       'SHIP BROKER',
       `<p class="muted">Every ship parked on a pad is for sale while it sits here. Your ${ctx.state.ship.name || 'ship'} goes in part exchange for <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>. Credits: ${ctx.state.credits}.</p>` +
-        (rows ? `<table><tr><th>Ship</th><th>Price</th><th>You pay</th><th></th></tr>${rows}</table>` : '<p>No ships on the pads right now. Traffic comes and goes; check back soon.</p>'),
+        (rows ? `<table><tr><th>Ship</th><th>Price</th><th>You pay</th><th></th></tr>${rows}</table>` : '<p>No ships on the pads right now. Traffic comes and goes; check back soon.</p>') +
+        this.carrierOffer(),
     );
     el.querySelectorAll<HTMLButtonElement>('button[data-buy]').forEach((b) => (b.onclick = () => this.buyShip(list[Number(b.dataset.buy)])));
+    const cb = el.querySelector<HTMLButtonElement>('#buy-carrier');
+    if (cb) cb.onclick = () => this.buyCarrier();
+  }
+
+  private carrierOffer(): string {
+    const st = this.ctx.state;
+    if (st.carrier) return `<h3>CAPITAL SHIP</h3><p class="muted">You own the <b>${esc(st.carrier.name)}</b>. It jumps with you and parks near your arrival point in every system. Fly slowly into its hangar and press E to board.</p>`;
+    const can = st.credits >= CARRIER_PRICE;
+    return (
+      `<h3>CAPITAL SHIP</h3><p>A ${CARRIER_NAME_HINT} with a full hangar deck, crew quarters and its own trade terminal. It follows you on every warp and waits near your arrival point, so you always have somewhere to dock, refuel and sell.</p>` +
+      `<p><b>${CARRIER_PRICE.toLocaleString()} cr</b>  <button id="buy-carrier" ${can ? '' : 'disabled'}>BUY CARRIER</button>${can ? '' : ' <span class="bad">not enough credits</span>'}</p>`
+    );
+  }
+
+  private buyCarrier() {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    if (st.carrier || st.credits < CARRIER_PRICE) return;
+    st.credits -= CARRIER_PRICE;
+    const seed = hash32('carrier', st.galaxySeed, Math.floor(st.time));
+    const sys = ctx.system();
+    const at = stationPosition(sys, Math.min(this.index, sys.stations.length - 1), st.time);
+    st.carrier = { name: `${Names.generic(seed)} Reach`, seed, system: st.systemId, pos: [at[0] + 520, at[1] + 40, at[2] + 340], yaw: 0.6 };
+    audio.play('levelup');
+    ctx.hud.closePanel();
+    ctx.hud.toast(`CAPITAL SHIP ACQUIRED: ${st.carrier.name.toUpperCase()} · it is waiting outside the station`, 'good', 6000);
+    ctx.save();
   }
 
   private openShipOffer(v: NonNullable<ReturnType<StationLife['parkedNear']>> | PadVisitor) {

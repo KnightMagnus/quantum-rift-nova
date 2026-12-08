@@ -6,7 +6,7 @@ import { Hud } from './ui/hud';
 import { audio } from './core/audio';
 import type { GameCtx, Mode, ModeArgs, ModeName } from './core/game';
 import type { GameState } from './core/state';
-import { systemDetail, galaxy, FACTIONS, type StarSystem } from './core/universe';
+import { systemDetail, galaxy, FACTIONS, withCarrier, type StarSystem } from './core/universe';
 import { EditStore } from './save/edits';
 import { saveGame, loadGame } from './save/save';
 import { SurfaceMode } from './surface/surfaceMode';
@@ -29,6 +29,7 @@ hud.root.style.display = 'none';
 let state: GameState;
 let edits = new EditStore();
 let sysCache: StarSystem | null = null;
+let sysCarrier: unknown = null;
 const modes = new Map<ModeName, Mode | null>();
 let current: Mode | null = null;
 let saveTimer = 0;
@@ -46,7 +47,11 @@ const ctx: GameCtx = {
     return edits;
   },
   system() {
-    if (!sysCache || sysCache.id !== state.systemId) sysCache = systemDetail(state.galaxySeed, state.systemId);
+    const c = state.carrier && state.carrier.system === state.systemId ? state.carrier : null;
+    if (!sysCache || sysCache.id !== state.systemId || sysCarrier !== c) {
+      sysCache = withCarrier(systemDetail(state.galaxySeed, state.systemId), c);
+      sysCarrier = c;
+    }
     return sysCache;
   },
   setSystem(id: number) {
