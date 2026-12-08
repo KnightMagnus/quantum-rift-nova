@@ -6,10 +6,10 @@ import { Rng, hash32, hashFloat } from '../core/rng';
 import type { PlanetParams } from '../world/planet';
 
 // Sphere textures drawn from the same terrain columns the surface uses, so orbit matches the ground.
-// Equirectangular 128x64: pixel (i, j) samples column(x = u*W, z = v*W), u = i/128, v = j/64 (v = 0 at the north pole).
+// Equirectangular TEX_W x TEX_H: pixel (i, j) samples column(x = u*W, z = v*W), u = (i + 0.5)/TEX_W, v = (j + 0.5)/TEX_H (v = 0 at the north pole).
 
-export const TEX_W = 128;
-export const TEX_H = 64;
+export const TEX_W = 192;
+export const TEX_H = 96;
 type RGB = [number, number, number];
 
 const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));

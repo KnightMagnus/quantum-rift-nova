@@ -6,7 +6,7 @@ Design sensibility: small simple systems that combine into emergent play. Bold, 
 
 ## Look
 
-- `core/renderer.ts` renders every scene into a low-res target (pixelSize 3) and upscales with a Bayer dither + palette crush + faint scanlines. Do not add anti-aliasing or smooth filtering. Use `THREE.NearestFilter` on every texture, and small canvases (8x8 to 128x128) for procedural textures.
+- `core/renderer.ts` renders every scene into a low-res target (pixelSize 2 on high quality, 3 on low) and upscales with a Bayer dither + palette crush + faint scanlines. Do not add anti-aliasing or smooth filtering. Use `THREE.NearestFilter` on every texture, and small canvases (16x16 block tiles, up to 192x96 for planet maps) for procedural textures.
 - Prefer flat/Lambert materials, vertex colours and hard edges. Glow comes from emissive colours first; the renderer adds a small glow pass (bright pixels blurred at half the low resolution, then dithered back in) plus a light colour grade and vignette. `core/quality.ts` (F4) turns glow and cloud layers off.
 - Voxel lighting (`world/voxelMaterial.ts`): flat face normals from screen derivatives give sun-facing faces more light; nights use `uNightTint` moonlight; fog takes a sun-side tint. Set `uSunDir` and `uHasSun` (0 in stations) every frame. Planet spheres use `space/planetShader.ts`, which keeps the terrain texture and adds the terminator, cloud layer, cloud shadows, ocean glint and night glow.
 - HUD and panels: cassette-futurist amber CRT (`ui/hud.ts`). Use `ctx.hud.openPanel(title, html)` for modal UIs and the CSS classes there (`button`, `table`, `.good`, `.bad`, `.cy`, `.muted`).
@@ -62,6 +62,8 @@ A planet's flat world wraps on both axes (`wrapChunks * 16` blocks). The space-v
 - `fauna/fauna.ts`: `class FaunaManager`, `speciesForPlanet(...)`.
 - `station/stationGen.ts`: `StationParams`, `StationGen` (voxel source for station interiors), `stationParams(info, sys)`, `stationLayout(params)` (spawn, pad, terminals, shipyard console positions, visitor pads, kiosks, crowd walkways). Grid column 0 is always the hangar: one hall `HANGAR_W` blocks wide running the full length of the station. Station world edits are keyed with an `:h2` suffix since this layout.
 - `station/stationLife.ts`: `StationLife` runs the hangar crowd, kiosk vendors and visiting ships (arrive, land, park for sale, lift off, leave). Cosmetic and rebuilt each visit.
+- `surface/wrecks.ts`: `wreckSites(planet)` (seeded crash sites on dry land), `salvageFor(site)`, and `Wrecks`, which spawns hulls and beacons near the player. A site's outcome is saved in `GameState.sites[id]`.
+- `surface/scanPulse.ts`: `ScanPulse.fire(world, origin)` finds ore clusters in a radius and pins markers on them.
 - `ship/forSale.ts`: `saleShip(seed)` (seeded premade hull with livery and price), `tradeInValue`, `swapPrice`.
 - `actors/humanoid.ts`: `buildHumanoid(look)` returns a blocky figure with a walk cycle; `ASTRONAUT` is the player's suit, `crowdLook(seed)` for NPCs.
 - `economy/market.ts` (pure prices/trading), `economy/tradeUI.ts`: `openTradePanel(ctx, station)`.

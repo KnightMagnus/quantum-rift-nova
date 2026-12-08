@@ -32,7 +32,9 @@ npm run build    # static site in dist/
 - **Three speeds.** Thrusters and boost for flying over a planet, the pulse drive for crossing a system, and warp jumps between systems from the galaxy map (each jump spends a warp cell).
 - **Orbit to ground.** Fly into a planet's atmosphere for an entry burn that drops you over the matching spot on the surface. Climb above altitude 150 to leave again.
 - **Stations.** Every station has a long open hangar down one side, with a landing pad for you and five or six more for visitors. Ships fly in through the open mouth, park for a minute or two and leave again, and any ship sitting on a pad is for sale, with your current ship taken in part exchange. Vendors staff a row of kiosks along the back wall: trade goods, ship broker, suit outfitter (five upgrade marks against hazards and jetpack drain), shipyard and cantina. Behind the hangar the rest of the station is built from modular rooms (market, shipyard bay, observation dome, reactor, habs, an empty room for building). Dock by flying slowly into the hangar and pressing E.
-- **Look.** Everything renders at a third of screen resolution with ordered dithering and a crushed palette. Block faces take light from the sun's direction, nights are lit by a dim blue moon, haze brightens toward the sun, and a deck of blocky clouds drifts overhead. From orbit, planets show a stepped day/night line, drifting pixel clouds with shadows, glinting oceans and glowing lava seas on the night side. F4 switches to a faster low setting without glow and clouds.
+- **Crashed ships.** Every planet hides three to eight wrecks, each throwing an orange beacon you can see from far off, and the HUD shows the bearing to the nearest one. Salvage a wreck for credits and fuel or warp cells, or pay to patch it up and fly it away in place of your current ship.
+- **Suit scanner.** Q sends out a pulse that marks the ore deposits within about 28 blocks for half a minute, richest first.
+- **Look.** Everything renders at half screen resolution (a third on the low setting) with ordered dithering and a crushed palette. Block faces take light from the sun's direction, nights are lit by a dim blue moon, haze brightens toward the sun, and a deck of blocky clouds drifts overhead. From orbit, planets show a stepped day/night line, drifting pixel clouds with shadows, glinting oceans and glowing lava seas on the night side. Block textures are 16 by 16 texels with a little grain. F4 switches to a faster low setting with chunkier pixels and no glow or clouds.
 - **Economy.** Station prices depend on the system's economy, a seeded variance, recent player trades and your reputation with the faction that owns the system.
 - **Traffic.** Traders fly between stations and planets, police patrol, and pirates turn up more often in lawless systems. Shooting traders or police costs reputation.
 - **Anomalies.** Black holes pull your ship in and throw you to a distant system if you cross the event horizon. Ringworld fragments are engineered strips over a void. Glitch planets have terraced terrain, floating error cubes, gravity flips and malformed creatures.
@@ -46,6 +48,7 @@ npm run build    # static site in dist/
 | Hold LMB / RMB | mine / place |
 | 1–9, wheel | pick a block |
 | F | scan |
+| Q | scanner pulse: marks ore deposits within about 28 blocks |
 | R | recharge suit with Lumite |
 | E | board ship, use terminals and kiosks, inspect a ship for sale |
 | V | first / third person |

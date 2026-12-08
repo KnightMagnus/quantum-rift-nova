@@ -1,9 +1,11 @@
 import * as THREE from 'three';
-import { B, ATLAS_COLS, ATLAS_ROWS, TILE_PX, TILE_SIDE, TILE } from './blocks';
+import { B, ATLAS_COLS, ATLAS_ROWS, TILE_PX, TILE_GRID, TILE_SIDE, TILE } from './blocks';
 import { Rng, hash32 } from './rng';
 import type { PlanetPalette } from '../world/planet';
 
-// Procedural 8x8 pixel-art atlas, repainted per world palette. No external art.
+// Procedural pixel-art atlas, repainted per world palette. No external art.
+// Painters work on an 8x8 design grid; each design cell becomes 2x2 texels of a 16x16 tile. Painters are called
+// once per texel, so random speckle comes out at full 16x16 resolution, and every texel gets a little grain.
 
 type RGB = [number, number, number];
 const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
@@ -23,14 +25,18 @@ export function paintAtlas(pal: PlanetPalette, seed: number): HTMLCanvasElement 
   const tile = (t: number, fn: (x: number, y: number) => RGB | [number, number, number, number]) => {
     const tx = (t % ATLAS_COLS) * TILE_PX,
       ty = Math.floor(t / ATLAS_COLS) * TILE_PX;
+    const k = TILE_PX / TILE_GRID;
     for (let y = 0; y < TILE_PX; y++)
       for (let x = 0; x < TILE_PX; x++) {
-        const c = fn(x, y);
+        const c = fn(Math.floor(x / k), Math.floor(y / k));
         const i = ((ty + y) * W + tx + x) * 4;
-        img.data[i] = c[0];
-        img.data[i + 1] = c[1];
-        img.data[i + 2] = c[2];
-        img.data[i + 3] = c.length === 4 ? c[3] : 255;
+        const a = c.length === 4 ? c[3] : 255;
+        // fine grain: +-4% per texel, none on see-through texels (glass, grates keep their clean look)
+        const g = a === 255 ? 1 + ((hash32('grain', t, x, y) % 9) - 4) * 0.01 : 1;
+        img.data[i] = clamp(c[0] * g);
+        img.data[i + 1] = clamp(c[1] * g);
+        img.data[i + 2] = clamp(c[2] * g);
+        img.data[i + 3] = a;
       }
   };
   // 3-tone speckle: the backbone of a chunky pixel look
