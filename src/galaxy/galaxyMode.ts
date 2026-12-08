@@ -6,6 +6,7 @@ import { Rng, hash32 } from '../core/rng';
 import { shipStats } from '../ship/blueprint';
 import { glowTexture } from '../space/planetTexture';
 import { WarpTunnel } from '../space/fx';
+import { plotRoute } from './route';
 
 // Galaxy map: every system as a chunky pixel point. Drag to orbit, wheel to zoom, hover for info,
 // click to select, WARP if it is in range and you have a cell. F toggles faction territory colours.
@@ -39,6 +40,8 @@ export class GalaxyMode implements Mode {
   private here = new THREE.Group();
   private rangeRing: THREE.LineLoop | null = null;
   private route: THREE.Line | null = null;
+  /** Multi-jump route to the selected system when it is out of single-jump range. */
+  private hops: number[] | null = null;
   private selMarker: THREE.Sprite;
   private hereMarker: THREE.Sprite;
   private tunnel = new WarpTunnel(0xd8c0ff);
@@ -217,6 +220,7 @@ export class GalaxyMode implements Mode {
     this.selMarker.visible = false;
     this.route?.removeFromParent();
     this.selected = -1;
+    this.hops = null;
     this.warping = -1;
     this.tunnel.stop();
     this.dist = 140;
@@ -243,6 +247,12 @@ export class GalaxyMode implements Mode {
     this.legend.id = 'gmap-legend';
     document.body.appendChild(this.legend);
     this.renderLegend();
+    // a plotted route carries over between jumps: reselect its end so the next stop is ready
+    const goal = ctx.state.routeTo;
+    if (goal !== undefined) {
+      if (goal === ctx.state.systemId || !this.systems[goal]) ctx.state.routeTo = undefined;
+      else this.select(goal);
+    }
 
     const canvas = ctx.renderer.canvas;
     const on = (t: EventTarget, type: string, fn: EventListener, capture = false) => {
@@ -372,7 +382,10 @@ export class GalaxyMode implements Mode {
     // route line
     this.route?.removeFromParent();
     const here = this.systems[st.systemId];
-    this.route = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...here.pos), new THREE.Vector3(...s.pos)]), new THREE.LineDashedMaterial({ color: 0xffb340, dashSize: 2, gapSize: 2 }));
+    const range = shipStats(st.ship).warpRange;
+    this.hops = id !== st.systemId && distanceLy(s, here) > range ? plotRoute(this.systems, st.systemId, id, range) : null;
+    const pts = [here, ...(this.hops ?? [id]).map((h) => this.systems[h])].map((x) => new THREE.Vector3(...x.pos));
+    this.route = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: this.hops ? 0x5ae8ff : 0xffb340, dashSize: 2, gapSize: 2 }));
     this.route.computeLineDistances();
     this.scene.add(this.route);
     this.renderCard();
@@ -386,15 +399,21 @@ export class GalaxyMode implements Mode {
     const stats = shipStats(st.ship);
     const d = distanceLy(s, this.systems[st.systemId]);
     let reason = '';
+    const hops = this.hops;
     if (id === st.systemId) reason = 'You are here.';
     else if (stats.warpRange <= 0) reason = 'No warp coil fitted.';
-    else if (d > stats.warpRange) reason = `Out of range (${stats.warpRange.toFixed(1)} ly).`;
+    else if (d > stats.warpRange && !hops) reason = `Out of range (${stats.warpRange.toFixed(1)} ly), and no chain of jumps reaches it. A longer warp drive would.`;
     else if (st.warpCells < 1) reason = 'No warp cells. Buy them at a station.';
+    const first = hops ? hops[0] : id;
+    let ok = '<span class="good">In range. Uses 1 warp cell.</span>';
+    if (hops) {
+      ok = `<span class="good">Route: ${hops.length} jumps, ${hops.length} warp cells${st.warpCells < hops.length ? ` (you have ${st.warpCells})` : ''}.</span><br/><span class="muted">First stop ${this.systems[first].name}. The route stays plotted, so the map picks the next stop for you.</span>`;
+    }
     this.card.style.display = '';
     this.card.innerHTML = `<h3>${s.name.toUpperCase()}</h3>${this.describe(id)}<br/>
-      ${reason ? `<span class="bad">${reason}</span><br/>` : '<span class="good">In range. Uses 1 warp cell.</span><br/>'}
-      <button id="gmap-warp"${reason ? ' disabled' : ''}>WARP</button>`;
-    this.card.querySelector('#gmap-warp')!.addEventListener('click', () => this.warp(id));
+      ${reason ? `<span class="bad">${reason}</span><br/>` : ok + '<br/>'}
+      <button id="gmap-warp"${reason ? ' disabled' : ''}>${hops ? 'WARP TO FIRST STOP' : 'WARP'}</button>`;
+    this.card.querySelector('#gmap-warp')!.addEventListener('click', () => this.warp(first));
   }
 
   private warp(id: number) {
@@ -402,6 +421,7 @@ export class GalaxyMode implements Mode {
     if (this.warping >= 0) return;
     st.warpCells -= 1;
     st.stats.jumps++;
+    st.routeTo = this.hops && this.selected >= 0 && this.selected !== id ? this.selected : undefined;
     this.warping = id;
     this.warpT = 0;
     this.tunnel.start();
@@ -451,7 +471,7 @@ export class GalaxyMode implements Mode {
     if (input.down('KeyS')) this.dist = Math.min(700, this.dist * Math.exp(dt * 1.5));
     if (input.pressed('Enter') && this.selected >= 0) {
       const btn = this.card?.querySelector('#gmap-warp') as HTMLButtonElement | null;
-      if (btn && !btn.disabled) this.warp(this.selected);
+      if (btn && !btn.disabled) this.warp(this.hops ? this.hops[0] : this.selected);
     }
     this.focus.lerp(this.focusGoal, 1 - Math.exp(-4 * dt));
     this.updateCamera(dt);

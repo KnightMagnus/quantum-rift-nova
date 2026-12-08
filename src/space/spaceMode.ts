@@ -1,6 +1,7 @@
 import { MissionTracker } from '../economy/missions';
 import { autoFuelCell, ITEM } from '../core/state';
 import { CargoPods, podLoot } from './cargoPods';
+import { plotRoute } from '../galaxy/route';
 import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
@@ -212,6 +213,18 @@ export class SpaceMode implements Mode {
       if (sys.nebula >= 0) ctx.hud.toast(`INSIDE THE ${nebulae(ctx.state.galaxySeed)[sys.nebula].name.toUpperCase()}`, 'info', 4000);
     }
     if (sys.star === 'X' && args.from === 'warp') ctx.hud.toast('GRAVITY WELL DETECTED. KEEP YOUR DISTANCE.', 'warn', 5000);
+    if (args.from === 'warp' && ctx.state.routeTo !== undefined) {
+      const goal = ctx.state.routeTo;
+      if (goal === sys.id) {
+        ctx.state.routeTo = undefined;
+        ctx.hud.toast('ROUTE COMPLETE', 'good', 3000);
+      } else {
+        const g = galaxy(ctx.state.galaxySeed);
+        const left = plotRoute(g, sys.id, goal, this.stats.warpRange);
+        ctx.hud.toast(left ? `ROUTE TO ${g[goal].name.toUpperCase()}: ${left.length} JUMP${left.length === 1 ? '' : 'S'} LEFT · [G] MAP` : 'ROUTE LOST: OUT OF RANGE', left ? 'info' : 'warn', 4500);
+        if (!left) ctx.state.routeTo = undefined;
+      }
+    }
   }
 
   exit(): void {

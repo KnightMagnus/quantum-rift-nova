@@ -46,6 +46,8 @@ export interface GameState {
   grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
   /** Owns a planet rover (deployed with Y). */
   rover?: boolean;
+  /** Final system of a plotted multi-jump route, if one is active. */
+  routeTo?: number;
   /** Personal waypoint, dropped with K on a planet. */
   waypoint?: { world: string; x: number; y: number; z: number };
   /** Plant pots the player placed: world|x,y,z -> universe time the crop was sown or last harvested. */
