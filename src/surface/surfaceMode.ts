@@ -43,6 +43,7 @@ import { PortalGate, portalSite, portalKey, portalArrival, WAKE_COST, type Known
 import { FishingLine, fishLiquid, biteDelay, catchFor, CAST_RANGE } from './fishing';
 import { derelictParams, derelictKey, derelictLayout, derelictLoot, cacheId } from '../station/derelict';
 import { SETTLE_PRICE, MAX_LEVEL, MAX_STORE_HOURS, LEVEL_NAMES, LEVEL_PROJECT, newSettlement, accrued, openRequest, applyChoice, incomePerHour, upgradeCost, projectPlan, type Choice } from './settlement';
+import { Wardens, wardenActivity, mineHeat, ACTIVITY_LABEL } from './wardens';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -122,6 +123,7 @@ export class SurfaceMode implements Mode {
   private wrecks: Wrecks | null = null;
   private gate: PortalGate | null = null;
   private fishing: FishingLine | null = null;
+  private wardens: Wardens | null = null;
   private fishPrompt: string | null = null;
   private traffic: PlanetTraffic | null = null;
   /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
@@ -248,6 +250,11 @@ export class SurfaceMode implements Mode {
       const st = ctx.state;
       this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
       this.scene.add(this.wrecks.group);
+      const act = wardenActivity(this.planet);
+      if (act) {
+        this.wardens = new Wardens(act);
+        this.scene.add(this.wardens.group);
+      }
       if (fishLiquid(this.planet)) {
         this.fishing = new FishingLine();
         this.scene.add(this.fishing.group);
@@ -274,6 +281,11 @@ export class SurfaceMode implements Mode {
     this.player.onBreak = (id, x, y, z) => {
       if (id === B.BASE_COMPUTER) this.basesDirty = true;
       if (id === B.PLANT_POT && this.ctx.state.crops) delete this.ctx.state.crops[this.cropKey(x, y, z)];
+      // digging inside your own base claim never bothers the wardens
+      if (this.wardens && !this.base && this.wardens.addHeat(mineHeat(id, this.wardens.activity), this.player!.pos)) {
+        audio.play('alert');
+        this.ctx.hud.toast('WARDENS ALERTED · shoot them down with the beam, or get to your ship', 'warn', 5000);
+      }
     };
     this.player.onPlace = (id, x, y, z) => {
       if (id === B.PLANT_POT) {
@@ -456,6 +468,8 @@ export class SurfaceMode implements Mode {
     this.gate = null;
     this.fishing?.dispose();
     this.fishing = null;
+    this.wardens?.dispose();
+    this.wardens = null;
     this.fishPrompt = null;
     this.traffic?.dispose();
     this.traffic = null;
@@ -711,6 +725,38 @@ export class SurfaceMode implements Mode {
       ctx.fx.tintAmt = 0.5;
       audio.play('hit');
       if (suit.energy <= 0) this.die('MAULED');
+    }
+    if (this.wardens) {
+      const w = this.wardens;
+      if (w.alerted && this.inShip) {
+        w.standDown();
+        ctx.hud.toast('THE WARDENS LOSE INTEREST', 'info', 3000);
+      }
+      const aim = !this.inShip && !ctx.hud.panelOpen && ctx.input.held(0) && ctx.input.locked ? { o: player.eye.clone(), d: player.forward() } : null;
+      const r = w.update(dt, player.pos, this.inShip, aim, (x, z) => this.world!.surfaceY(x, z));
+      if (r.hurt > 0 && this.dead <= 0) {
+        const suit = state.suit;
+        if (suit.shield > 0) suit.shield = Math.max(0, suit.shield - r.hurt);
+        else suit.energy = Math.max(0, suit.energy - r.hurt);
+        ctx.fx.shake = Math.max(ctx.fx.shake, 0.5);
+        ctx.fx.tint = [1, 0.35, 0.15];
+        ctx.fx.tintAmt = 0.5;
+        audio.play('hit');
+        if (suit.energy <= 0) this.die('BROUGHT DOWN BY WARDENS');
+      }
+      for (const _k of r.killed) {
+        audio.play('explode');
+        state.inventory[B.FERROX] = (state.inventory[B.FERROX] ?? 0) + 3;
+        state.inventory[B.LUMITE] = (state.inventory[B.LUMITE] ?? 0) + 2;
+        if (Math.random() < 0.15) state.inventory[B.QUANTIUM] = (state.inventory[B.QUANTIUM] ?? 0) + 1;
+        state.stats.wardens = (state.stats.wardens ?? 0) + 1;
+        this.hotbarDirty = true;
+        ctx.hud.toast('WARDEN DOWN · salvaged 3 Ferrox, 2 Lumite', 'good', 2500);
+      }
+      if (r.ended && 'beaten' in r && r.beaten) {
+        state.credits += 500;
+        ctx.hud.toast('THE WARDENS PULL BACK · +500 cr bounty from the locals', 'good', 4000);
+      } else if (r.ended && !this.inShip) ctx.hud.toast('THE WARDENS LOSE INTEREST', 'info', 3000);
     }
     if (!this.inShip && ctx.input.pressed('KeyF')) this.scan();
     this.pulseCd -= dt;
@@ -2456,6 +2502,7 @@ export class SurfaceMode implements Mode {
       biome ? `BIOME ${biome}` : '',
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
+      this.wardens ? (this.wardens.alerted ? `WARDENS ALERTED  ·  ${this.wardens.count} drones  ·  ${Math.ceil(this.wardens.alert)} s` : `WARDENS ${ACTIVITY_LABEL[this.wardens.activity]}${this.wardens.heat > 0.3 ? `  ·  WATCHING ${'!'.repeat(Math.ceil(this.wardens.heat * 3))}` : ''}`) : '',
     ].filter(Boolean);
     const here = this.inShip ? this.shipPos : p.pos;
     const look = this.camera.getWorldDirection(new THREE.Vector3());
