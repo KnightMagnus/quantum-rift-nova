@@ -180,6 +180,8 @@ export class Hud {
 
   /** Open a modal panel. Return value lets callers fill it. ESC closes (handled by main). */
   openPanel(title: string, html: string): HTMLDivElement {
+    // a click handler left by the previous panel (trade, build) would re-render that panel over this one
+    this.panel.onclick = null;
     this.panel.innerHTML = `<h2>${title}</h2>${html}<div style="margin-top:10px" class="muted">[ESC] close</div>`;
     this.panel.style.display = 'block';
     this.panelOpen = true;
