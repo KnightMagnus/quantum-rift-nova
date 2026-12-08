@@ -65,6 +65,8 @@ function cantinaTips(system: string, bodies: string[], faction: string): string[
   ];
 }
 
+const SHIP_CALL_FUEL = 2;
+
 function compassWord(b: number) {
   return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((((b % TAU_) + TAU_) % TAU_) / (TAU_ / 8)) % 8];
 }
@@ -119,6 +121,7 @@ export class SurfaceMode implements Mode {
   private graveMesh: THREE.Mesh | null = null;
   private wayMesh: THREE.Mesh | null = null;
   private meteors: Meteors | null = null;
+  private recall: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; dur: number } | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
@@ -391,6 +394,7 @@ export class SurfaceMode implements Mode {
     this.driving = false;
     this.graveMesh = null;
     this.wayMesh = null;
+    this.recall = null;
     this.fauna?.dispose();
     this.fauna = null;
     this.shipObj?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -551,6 +555,7 @@ export class SurfaceMode implements Mode {
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
     this.updateWaypoint();
+    this.updateRecall(dt);
     if (this.meteors && this.world) {
       const hit = this.meteors.update(dt, this.world, fp, daylight < 0.3 && !this.base);
       if (hit) {
@@ -626,6 +631,7 @@ export class SurfaceMode implements Mode {
       else this.openBuild();
     }
     if (this.kind === 'body' && !ctx.hud.panelOpen && ctx.input.pressed('KeyK')) this.toggleWaypoint();
+    if (this.kind === 'body' && !this.inShip && !this.driving && !ctx.hud.panelOpen && ctx.input.pressed('KeyU')) this.callShip();
     if (ctx.input.pressed('KeyB')) {
       if (ctx.hud.panelOpen) ctx.hud.closePanel();
       else this.openBasesPanel();
@@ -1549,6 +1555,59 @@ export class SurfaceMode implements Mode {
     const ref = this.inShip ? this.shipPos : this.player!.pos;
     this.graveMesh.position.set(ref.x + this.wd(g.x - ref.x), g.y + 20, ref.z + this.wd(g.z - ref.z));
     (this.graveMesh.material as THREE.MeshBasicMaterial).opacity = Math.floor(t * 3) % 2 ? 0.6 : 0.35;
+  }
+
+  /** U on foot: the parked ship flies over and lands beside you. */
+  private callShip() {
+    const st = this.ctx.state;
+    if (this.recall) return;
+    const p = this.player!.pos;
+    const dist = Math.hypot(this.wd(this.shipPos.x - p.x), this.wd(this.shipPos.z - p.z));
+    if (dist < 30) {
+      this.ctx.hud.toast('Your ship is right here', 'info');
+      return;
+    }
+    if (st.shipFuel < SHIP_CALL_FUEL) {
+      audio.play('error');
+      this.ctx.hud.toast(`Not enough fuel to call the ship (needs ${SHIP_CALL_FUEL})`, 'warn');
+      return;
+    }
+    const rad = ((this.shipObj?.userData.radius as number | undefined) ?? 3) + 2.5;
+    const f = this.player!.forward();
+    const side = new THREE.Vector3(-f.z, 0, f.x).normalize();
+    // land a little ahead and to the side so it never drops on your head
+    const tx = p.x + f.x * rad + side.x * rad * 0.6,
+      tz = p.z + f.z * rad + side.z * rad * 0.6;
+    const g = this.world!.surfaceY(tx, tz);
+    st.shipFuel -= SHIP_CALL_FUEL;
+    const fx = p.x + this.wd(this.shipPos.x - p.x),
+      fz = p.z + this.wd(this.shipPos.z - p.z);
+    this.recall = { fx, fy: this.shipPos.y, fz, tx, ty: (g > 0 ? g : p.y) + 1, tz, t: 0, dur: Math.min(9, 2.5 + dist / 60) };
+    this.shipParked = false;
+    audio.play('undock', 0.7);
+    this.ctx.hud.toast(`Ship inbound · ${Math.round(dist)} m away  (−${SHIP_CALL_FUEL} fuel)`, 'good');
+  }
+
+  private updateRecall(dt: number) {
+    const r = this.recall;
+    if (!r) return;
+    r.t += dt;
+    const k = Math.min(1, r.t / r.dur);
+    const e = k * k * (3 - 2 * k);
+    const lift = Math.sin(Math.PI * k) * (25 + r.dur * 6);
+    this.shipPos.set(r.fx + (r.tx - r.fx) * e, r.fy + (r.ty - r.fy) * e + lift, r.fz + (r.tz - r.fz) * e);
+    const yaw = Math.atan2(-(r.tx - r.fx), -(r.tz - r.fz));
+    this.shipYaw += ((((yaw - this.shipYaw) % TAU_) + TAU_ * 1.5) % TAU_ - Math.PI) * Math.min(1, dt * 3);
+    this.shipPitch = k < 0.5 ? 0.15 : -0.1 * (1 - k);
+    if (this.shipObj) setExhaust(this.shipObj, 0.6, 0);
+    if (k >= 1) {
+      this.recall = null;
+      this.shipPitch = 0;
+      this.shipParked = true;
+      this.settleShip();
+      audio.play('dock', 0.6);
+      this.ctx.hud.toast('Ship landed nearby  ·  walk up and press E to board', 'good');
+    }
   }
 
   private wayHere() {
