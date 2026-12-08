@@ -27,6 +27,8 @@ export interface ShipBlock {
 export interface ShipBlueprint {
   name: string;
   blocks: ShipBlock[];
+  /** The hull stays yours when you swap ships (a corvette goes into storage), so it is worth nothing in part exchange. */
+  kept?: boolean;
 }
 
 export interface ShipStats {

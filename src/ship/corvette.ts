@@ -84,7 +84,7 @@ export function corvetteBlueprint(c: CorvetteState): ShipBlueprint {
     put(3 * s, 1, zE + 1, 'wing');
     put(4 * s, 1, zE, 'light');
   }
-  return { name: c.name, blocks };
+  return { name: c.name, blocks, kept: true };
 }
 
 /** Is the ship the player flies right now this corvette? */

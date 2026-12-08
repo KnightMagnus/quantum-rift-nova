@@ -52,6 +52,8 @@ export function saleShip(seed: number, faction = 0): SaleShip {
 
 /** What the yard pays for your current ship. */
 export function tradeInValue(current: ShipBlueprint): number {
+  // a corvette (or a shipyard copy of one) goes into storage, not to the dealer: selling it too paid twice
+  if (current.kept) return 0;
   return Math.floor(blueprintValue(current) * REFUND_RATE);
 }
 
