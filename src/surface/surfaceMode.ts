@@ -44,6 +44,7 @@ import { FishingLine, fishLiquid, biteDelay, catchFor, CAST_RANGE } from './fish
 import { derelictParams, derelictKey, derelictLayout, derelictLoot, cacheId } from '../station/derelict';
 import { SETTLE_PRICE, MAX_LEVEL, MAX_STORE_HOURS, LEVEL_NAMES, LEVEL_PROJECT, newSettlement, accrued, openRequest, applyChoice, incomePerHour, upgradeCost, projectPlan, type Choice } from './settlement';
 import { Wardens, wardenActivity, mineHeat, ACTIVITY_LABEL } from './wardens';
+import { StormCrystals, isSevere } from './stormCrystals';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -124,6 +125,8 @@ export class SurfaceMode implements Mode {
   private gate: PortalGate | null = null;
   private fishing: FishingLine | null = null;
   private wardens: Wardens | null = null;
+  private crystals: StormCrystals | null = null;
+  private wasSevere = false;
   private fishPrompt: string | null = null;
   private traffic: PlanetTraffic | null = null;
   /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
@@ -252,6 +255,8 @@ export class SurfaceMode implements Mode {
       const st = ctx.state;
       this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
       this.scene.add(this.wrecks.group);
+      this.crystals = new StormCrystals(this.planet.palette.ore);
+      this.scene.add(this.crystals.group);
       const act = wardenActivity(this.planet);
       if (act) {
         this.wardens = new Wardens(act);
@@ -474,6 +479,8 @@ export class SurfaceMode implements Mode {
     this.fishing = null;
     this.wardens?.dispose();
     this.wardens = null;
+    this.crystals?.dispose();
+    this.crystals = null;
     this.fishPrompt = null;
     this.traffic?.dispose();
     this.traffic = null;
@@ -542,6 +549,13 @@ export class SurfaceMode implements Mode {
     daylight = this.planet ? this.sky!.daylight : 1;
     let fogMul = 1;
     if (this.weather) fogMul = this.weather.update(dt, state.time, daylight, this.camera.position, this.sheltered || this.inShip);
+    if (this.crystals && this.weather) {
+      const severe = isSevere(this.weather.kind, this.weather.intensity) && !this.inShip;
+      const fp0 = this.player!.pos;
+      this.crystals.update(dt, state.time, severe, fp0.x, fp0.z, (x, z) => world.surfaceY(x, z), Math.random);
+      if (severe && !this.wasSevere) ctx.hud.toast('SEVERE WEATHER · storm crystals will grow nearby (✧ on the compass)', 'warn', 5000);
+      this.wasSevere = severe;
+    }
     const flash = this.weather?.flash ?? 0;
     worldUniforms.uDaylight.value = Math.min(1, daylight + flash * 0.6);
     const far = world.viewRadius * 16 - 6;
@@ -1886,6 +1900,19 @@ export class SurfaceMode implements Mode {
       } else if (this.ruinCache() && !ctx.hud.panelOpen) {
         prompt = '[E] Pry open the cache at the foot of the monolith';
         if (E) this.openRuinCache();
+      } else if (this.crystals && !this.inShip && !ctx.hud.panelOpen && this.crystals.near(p.pos.x, p.pos.y, p.pos.z) >= 0) {
+        prompt = '[E] Break off the storm crystal';
+        if (E) {
+          const st = ctx.state;
+          if (cargoUsed(st.inventory) + 1 > cargoCapacity((this.stats ?? shipStats(st.ship)).cargo)) ctx.hud.toast('CARGO FULL', 'warn', 2000);
+          else {
+            this.crystals.remove(this.crystals.near(p.pos.x, p.pos.y, p.pos.z));
+            st.inventory[TG.STORM_CRYSTAL] = (st.inventory[TG.STORM_CRYSTAL] ?? 0) + 1;
+            st.stats.crystals = (st.stats.crystals ?? 0) + 1;
+            audio.play('pickup');
+            ctx.hud.toast('STORM CRYSTAL · sells well at research and tech markets', 'good', 2500);
+          }
+        }
       } else if (this.gate && !ctx.hud.panelOpen && this.gate.distance(p.pos.x, p.pos.z) < 6 && Math.abs(p.pos.y - this.gate.site.y) < 8) {
         const lum = ctx.state.inventory[B.LUMITE] ?? 0;
         prompt = this.gate.awake ? '[E] Rift gate · choose a destination' : `[E] Wake the rift gate (${WAKE_COST} lumite, you have ${lum})`;
@@ -2540,6 +2567,7 @@ export class SurfaceMode implements Mode {
         const m = bearingTo(wp.x, wp.z);
         if (m.dist > 4) marks.push({ glyph: '✚', color: '#5ae8ff', ...m });
       }
+      for (const c of this.crystals?.list ?? []) marks.push({ glyph: '✧', color: '#cfefff', ...bearingTo(c.x, c.z) });
       if (this.gate) {
         const g = this.gate.bearing(here.x, here.z);
         if (g.dist > 8 && (g.dist < 700 || this.gate.awake)) marks.push({ glyph: '◎', color: '#b48cff', ...g });

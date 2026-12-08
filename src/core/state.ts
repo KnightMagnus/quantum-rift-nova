@@ -45,7 +45,7 @@ export interface GameState {
   visitedSystems: number[];
   market: Record<string, Record<string, number>>; // stationKey -> commodity -> stock delta (player trading moves prices)
   location: Location;
-  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number; tamed?: number; expeditions?: number; gates?: number; fish?: number; derelicts?: number; wardens?: number };
+  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number; tamed?: number; expeditions?: number; gates?: number; fish?: number; derelicts?: number; wardens?: number; crystals?: number };
   /** Accepted cantina jobs (economy/missions.ts). */
   missions?: Mission[];
   /** One-off milestones (boarded, orbit, docked...) for the first-steps guide. */

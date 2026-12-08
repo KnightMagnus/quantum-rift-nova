@@ -37,6 +37,7 @@ export const TG = {
   GLASSFIN: 312,
   ACID_EEL: 313,
   EMBER_CARP: 314,
+  STORM_CRYSTAL: 315,
 } as const;
 
 const g = (id: number, name: string, base: number, kind: GoodKind, produced: Economy[], consumed: Economy[], extra: Partial<Good> = {}): Good => ({
@@ -125,6 +126,7 @@ export const GOODS: Good[] = [
   g(TG.SILVERFIN, 'Silverfin', 24, 'trade', [], ['Mining', 'Industrial', 'Frontier'], { desc: 'Common in any open water. Good grilled.' }),
   g(TG.GLASSFIN, 'Glassfin', 85, 'trade', [], ['High Tech', 'Agrarian'], { desc: 'You can see its heart beat through the scales.' }),
   g(TG.ACID_EEL, 'Acid Eel', 60, 'trade', [], ['Rift Research', 'High Tech'], { desc: 'Lives in acid pools. Its skin makes a fine solvent.' }),
+  g(TG.STORM_CRYSTAL, 'Storm Crystal', 140, 'trade', [], ['Rift Research', 'High Tech', 'Industrial'], { desc: 'Grows in minutes where a severe storm earths itself. Gone soon after.' }),
   g(TG.EMBER_CARP, 'Ember Carp', 170, 'trade', [], ['Industrial', 'Frontier', 'Agrarian'], { desc: 'Swims in lava. Stays warm for a week.' }),
   // consumables
   g(ITEM.WARP_CELL, 'Warp Cell', 160, 'item', ['Rift Research'], [], { everywhere: true, desc: 'One jump between stars.' }),
