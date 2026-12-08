@@ -84,6 +84,8 @@ export interface FaunaLike {
   scan?(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): { key: string; name: string; kind: 'species' | 'flora' | 'mineral'; value: number; description: string } | null;
   /** Damage dealt to the player by creatures during the last update(). */
   attackDamage?(): number;
+  /** Mining beam on a creature: scares it off. True when the ray is on one. */
+  zap?(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, dt: number): boolean;
   dispose(): void;
   group?: THREE.Object3D;
 }

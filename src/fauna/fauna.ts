@@ -56,6 +56,10 @@ interface Creature {
   sink: number; // burrowers: 0 above ground .. 1 fully under
   angle: number; // flyers: circle angle
   alt: number;
+  /** seconds of mining-beam exposure; past a threshold the creature bolts */
+  stun?: number;
+  /** seconds left during which it will not chase the player */
+  scared?: number;
 }
 
 const SPAWN_RADIUS = 4; // chunks
@@ -291,7 +295,8 @@ export class FaunaManager {
 
     // reactions to the player override routine
     const fleeR = sp.temperament === 'skittish' ? 11 : sp.temperament === 'grazer' ? 4.5 : sp.temperament === 'burrower' ? 3 : 0;
-    const chaseR = sp.temperament === 'pack' ? 15 : sp.aggressive ? 8 : 0;
+    if (c.scared) c.scared = Math.max(0, c.scared - dt);
+    const chaseR = c.scared ? 0 : sp.temperament === 'pack' ? 15 : sp.aggressive ? 8 : 0;
     if (chaseR && pd < chaseR && Math.abs(playerUp) < 6) {
       c.state = 'chase';
       c.timer = 4;
@@ -474,6 +479,50 @@ export class FaunaManager {
   }
 
   // ---------- scanning ----------
+  /**
+   * Mining beam on a creature: after ~0.6 s of exposure it panics and runs, and leaves the player alone for a while.
+   * Returns true when the beam is on a creature (in front of any block).
+   */
+  zap(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, dt: number): boolean {
+    const c = this.pick(origin, dir, maxDist);
+    if (!c) return false;
+    c.highlight = 2;
+    c.stun = (c.stun ?? 0) + dt;
+    if (c.stun > 0.6) {
+      c.stun = 0;
+      c.state = 'flee';
+      c.timer = 6;
+      c.scared = 12;
+    }
+    return true;
+  }
+
+  private pick(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): Creature | null {
+    const d = this.tmp.copy(dir).normalize();
+    let best: Creature | null = null;
+    let bestT = maxDist;
+    const toC = new THREE.Vector3();
+    for (const c of this.creatures) {
+      if (c.sink > 0.9) continue;
+      const rad = Math.max(0.6, Math.max(c.sp.length, c.sp.height, c.sp.width) * 0.5);
+      toC.set(c.pos.x, c.pos.y + c.sp.height * 0.5 - c.sink * c.sp.height, c.pos.z);
+      const half = this.W / 2;
+      if (toC.x - origin.x > half) toC.x -= this.W;
+      else if (toC.x - origin.x < -half) toC.x += this.W;
+      if (toC.z - origin.z > half) toC.z -= this.W;
+      else if (toC.z - origin.z < -half) toC.z += this.W;
+      toC.sub(origin);
+      const t = toC.dot(d);
+      if (t < 0 || t > bestT) continue;
+      if (toC.lengthSq() - t * t <= rad * rad) {
+        best = c;
+        bestT = t;
+      }
+    }
+    const hit = this.world.raycast(origin, d, maxDist);
+    return best && (!hit || hit.dist >= bestT - 0.5) ? best : null;
+  }
+
   scan(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): ScanResult | null {
     const d = this.tmp.copy(dir).normalize();
     let best: Creature | null = null;

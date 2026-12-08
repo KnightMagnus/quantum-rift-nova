@@ -504,6 +504,8 @@ export class SurfaceMode implements Mode {
     const fp = this.inShip ? this.shipPos : player.pos;
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
+    // the mining beam scares off creatures it touches
+    if (!this.inShip && ctx.input.locked && ctx.input.held(0) && this.player && this.fauna?.zap) this.fauna.zap(this.player.eye, this.player.forward(), 7, dt);
     if (this.kind === 'body') {
       // wind: a breeze everywhere, stronger with altitude and in rough weather, muffled indoors and in the ship
       const g = this.world!.surfaceY(fp.x, fp.z);
