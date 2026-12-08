@@ -35,6 +35,7 @@ import { stationLayout, type Kiosk } from '../station/stationGen';
 import { swapPrice, tradeInValue, specLine } from '../ship/forSale';
 import { cargoCapacity, cargoUsed, TG } from '../economy/goods';
 import { cropGrowth } from './crops';
+import { Meteors } from './meteors';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -64,7 +65,12 @@ function cantinaTips(system: string, bodies: string[], faction: string): string[
   ];
 }
 
+function compassWord(b: number) {
+  return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((((b % TAU_) + TAU_) % TAU_) / (TAU_ / 8)) % 8];
+}
+
 const SMALL_TALK = [
+  'Clear nights bring falling rocks. The craters are full of good ore.',
   'Put a planter down at your base. Fresh caps every couple of minutes.',
   'The cantina board changes every ten minutes. The good jobs go fast.',
   'Crashed ships throw an orange beacon. Follow it before somebody else does.',
@@ -112,6 +118,7 @@ export class SurfaceMode implements Mode {
   private jobs = new MissionTracker();
   private graveMesh: THREE.Mesh | null = null;
   private wayMesh: THREE.Mesh | null = null;
+  private meteors: Meteors | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
@@ -205,6 +212,8 @@ export class SurfaceMode implements Mode {
       this.player.extraSolid = (x, y, z) => this.wrecks?.solidAt(x, y, z) ?? false;
       this.traffic = new PlanetTraffic(this.planet.seed, sys.faction);
       this.scene.add(this.traffic.group);
+      this.meteors = new Meteors();
+      this.scene.add(this.meteors.root);
     }
     try {
       this.player.thirdPerson = localStorage.getItem(TP_KEY) === '1';
@@ -375,6 +384,8 @@ export class SurfaceMode implements Mode {
     this.wrecks = null;
     this.traffic?.dispose();
     this.traffic = null;
+    this.meteors?.dispose();
+    this.meteors = null;
     this.rover?.dispose();
     this.rover = null;
     this.driving = false;
@@ -540,6 +551,18 @@ export class SurfaceMode implements Mode {
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
     this.updateWaypoint();
+    if (this.meteors && this.world) {
+      const hit = this.meteors.update(dt, this.world, fp, daylight < 0.3 && !this.base);
+      if (hit) {
+        const dx = this.wd(hit.x - fp.x),
+          dz = this.wd(hit.z - fp.z);
+        const dist = Math.hypot(dx, dz);
+        ctx.fx.shake = Math.max(ctx.fx.shake, Math.max(0.15, 0.8 - dist / 250));
+        ctx.fx.flash = Math.max(ctx.fx.flash, 0.25);
+        audio.play('explode', Math.max(0.3, 1 - dist / 300));
+        ctx.hud.toast(`METEOR IMPACT · ${Math.round(dist)} m ${compassWord(Math.atan2(dx, -dz))} · fresh ore in the crater`, 'warn', 4500);
+      }
+    }
     // the mining beam scares off creatures it touches
     if (!this.inShip && ctx.input.locked && ctx.input.held(0) && this.player && this.fauna?.zap) this.fauna.zap(this.player.eye, this.player.forward(), 7, dt);
     if (this.kind === 'body') {
@@ -1734,6 +1757,7 @@ export class SurfaceMode implements Mode {
         const m = bearingTo(wp.x, wp.z);
         if (m.dist > 4) marks.push({ glyph: '✚', color: '#5ae8ff', ...m });
       }
+      for (const c of this.meteors?.craters ?? []) marks.push({ glyph: '✹', color: '#ffa040', ...bearingTo(c.x, c.z) });
       if (this.graveHere()) marks.push({ glyph: '●', color: '#ff4f6a', ...bearingTo(st.grave!.x, st.grave!.z) });
       if (this.terrain) {
         const lm = this.terrain.nearestLandmark(here.x, here.z, 400);
