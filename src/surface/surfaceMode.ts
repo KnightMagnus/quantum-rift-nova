@@ -1032,7 +1032,7 @@ export class SurfaceMode implements Mode {
         const same = b.worldKey === here;
         const body = otherBody(b.worldKey);
         return `<tr><td>${this.baseName(b)}</td><td>${where(b.worldKey)}</td><td>${b.x}, ${b.y}, ${b.z}</td>
-          <td>${same || body >= 0 ? `<button data-tp="${i}"${this.inShip ? ' disabled' : ''}>TELEPORT</button>` : '<span class="muted">another system</span>'}
+          <td>${same || body >= 0 ? `<button data-tp="${i}"${this.inShip || this.driving ? ' disabled' : ''}>TELEPORT</button>` : '<span class="muted">another system</span>'}
           <button data-rn="${i}">RENAME</button></td></tr>`;
       })
       .join('');
