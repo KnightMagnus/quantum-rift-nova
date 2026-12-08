@@ -352,7 +352,7 @@ function journal() {
        const medals = TIER_NAMES.map((n, i) => `<span class="${i < t ? 'good' : 'muted'}">${i < t ? '■' : '□'}</span>`).join('');
        return `<tr><td>${medals}</td><td>${m.name}</td><td class="muted">${next === undefined ? 'complete' : `${Math.min(m.value(st), next).toLocaleString()} / ${next.toLocaleString()} ${m.unit}`}</td></tr>`;
      }).join('')}</table>
-     <h3>DISCOVERIES</h3><p>${byKind('planet').length} worlds · ${byKind('species').length} species · ${byKind('anomaly').length} anomalies · ${st.visitedSystems.length} systems visited</p>
+     <h3>DISCOVERIES</h3><p>${byKind('planet').length} worlds · ${byKind('species').length} species · ${byKind('landmark').length} landmarks · ${byKind('anomaly').length} anomalies · ${st.visitedSystems.length} systems visited</p>
      ${recent ? `<table>${recent}</table>` : ''}
      <h3>RECORD</h3><p>Mined ${s.mined} · placed ${s.placed} · scans ${s.scans} · jumps ${s.jumps} · ships destroyed ${s.kills} (pirates ${s.pirates ?? 0}) · jobs done ${s.jobs ?? 0}</p>
      <p class="muted">Now in ${sys.name}. Reputation: ${rep}</p>`,

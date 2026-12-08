@@ -72,6 +72,7 @@ export const MILESTONES: Milestone[] = [
   { id: 'builder', name: 'Architect', unit: 'blocks placed', tiers: [50, 500, 5000], value: (st) => st.stats.placed },
   { id: 'bio', name: 'Naturalist', unit: 'species logged', tiers: [5, 25, 100], value: (st) => Object.values(st.discoveries).filter((d) => d.kind === 'species').length },
   { id: 'worlds', name: 'Cartographer', unit: 'worlds discovered', tiers: [3, 15, 60], value: (st) => Object.values(st.discoveries).filter((d) => d.kind === 'planet').length },
+  { id: 'landmarks', name: 'Explorer', unit: 'landmarks found', tiers: [5, 25, 100], value: (st) => Object.values(st.discoveries).filter((d) => d.kind === 'landmark').length },
   { id: 'voyager', name: 'Voyager', unit: 'systems visited', tiers: [3, 10, 30], value: (st) => st.visitedSystems.length },
   { id: 'jobs', name: 'Contractor', unit: 'jobs done', tiers: [1, 10, 50], value: (st) => st.stats.jobs ?? 0 },
   { id: 'bounty', name: 'Bounty Hunter', unit: 'pirates destroyed', tiers: [1, 10, 50], value: (st) => st.stats.pirates ?? 0 },

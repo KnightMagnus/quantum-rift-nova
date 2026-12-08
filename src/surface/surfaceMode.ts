@@ -16,7 +16,7 @@ import type { StationParams } from '../station/stationGen';
 import { worldKeys, bodyPosition, FACTIONS } from '../core/universe';
 import { B, BLOCKS, FLORA_BLOCKS } from '../core/blocks';
 import { audio } from '../core/audio';
-import { hash32, hashFloat } from '../core/rng';
+import { hash32, hashFloat, Rng } from '../core/rng';
 import { buildShipMesh, setExhaust, shipStats, makeFauna, stationParamsFor, stationLayoutFor, type FaunaLike } from '../integration';
 import type { ShipStats } from '../ship/types';
 import { findBases, baseAt, sealedRoom, toggleDoor, blockLabel, BASE_RADIUS, type BaseInfo } from '../world/building';
@@ -37,6 +37,7 @@ import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
 const TP_KEY = 'qrnova.thirdPerson';
+const LANDMARK_VALUE: Record<string, number> = { arch: 40, spire: 60, butte: 40, falls: 60, hoodoos: 40, ruins: 80, fossil: 80, crater: 60, outpost: 30 };
 const TAU_ = Math.PI * 2;
 
 const KIOSK_LABEL: Record<Kiosk['kind'], string> = { trade: 'Trade goods', ships: 'Ship broker', suit: 'Suit outfitter', shipyard: 'Shipyard (rebuild your ship)', cantina: 'Cantina' };
@@ -89,6 +90,7 @@ export class SurfaceMode implements Mode {
   private traffic: PlanetTraffic | null = null;
   /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
   private holdLocation = false;
+  private lmTimer = 0;
   private jobs = new MissionTracker();
   private graveMesh: THREE.Mesh | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
@@ -501,6 +503,15 @@ export class SurfaceMode implements Mode {
     const fp = this.inShip ? this.shipPos : player.pos;
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
+    this.lmTimer -= dt;
+    if (this.lmTimer <= 0 && this.terrain && this.planet && !this.inShip) {
+      this.lmTimer = 0.5;
+      const near = this.terrain.nearestLandmark(fp.x, fp.z, 16);
+      if (near) {
+        const body = ctx.system().bodies[this.index];
+        this.discover('landmark', `landmark:${this.planet.seed}:${near.lm.seed}`, `${near.lm.name}, ${body?.name ?? 'unknown world'}`, LANDMARK_VALUE[near.lm.kind] ?? 40);
+      }
+    }
     if (this.traffic && this.terrain) {
       const W = this.world!.W;
       const posts = this.terrain.landmarksNear(fp.x - 220, fp.z - 220, fp.x + 220, fp.z + 220).filter((l) => l.kind === 'outpost');
@@ -1230,6 +1241,9 @@ export class SurfaceMode implements Mode {
         const v = this.traffic.parkedNear(p.pos)!;
         prompt = `[E] ${v.offer!.cls} for sale: ${v.offer!.bp.name} (${v.offer!.price} cr)`;
         if (E) this.openShipOffer(v);
+      } else if (this.ruinCache() && !ctx.hud.panelOpen) {
+        prompt = '[E] Pry open the cache at the foot of the monolith';
+        if (E) this.openRuinCache();
       } else if (this.graveHere() && Math.hypot(this.wd(ctx.state.grave!.x - p.pos.x), this.wd(ctx.state.grave!.z - p.pos.z)) < 3 && Math.abs(ctx.state.grave!.y - p.pos.y) < 4) {
         prompt = '[E] Recover your dropped items';
         if (E) this.recoverGrave();
@@ -1277,7 +1291,7 @@ export class SurfaceMode implements Mode {
     ctx.hud.prompt(prompt);
   }
 
-  private discover(kind: 'planet' | 'species' | 'anomaly', id: string, name: string, value: number) {
+  private discover(kind: 'planet' | 'species' | 'anomaly' | 'landmark', id: string, name: string, value: number) {
     const st = this.ctx.state;
     if (st.discoveries[id]) return false;
     st.discoveries[id] = { kind, name, at: st.time, value };
@@ -1285,6 +1299,45 @@ export class SurfaceMode implements Mode {
     audio.play('complete');
     this.ctx.hud.toast(`DISCOVERED ${kind.toUpperCase()}: ${name}  +${value} cr`, 'good', 3500);
     return true;
+  }
+
+  // ---------- ruin caches ----------
+  /** id of the unopened cache at the ruins the player is standing in, if any */
+  private ruinCache(): string | null {
+    if (!this.terrain || !this.planet || this.inShip) return null;
+    const p = this.player!.pos;
+    const near = this.terrain.nearestLandmark(p.x, p.z, 6);
+    if (!near || near.lm.kind !== 'ruins' || Math.abs(p.y - near.lm.y) > 4) return null;
+    const id = `cache:${this.planet.seed}:${near.lm.seed}`;
+    return this.ctx.state.caches?.includes(id) ? null : id;
+  }
+
+  private openRuinCache() {
+    const id = this.ruinCache();
+    if (!id) return;
+    const st = this.ctx.state;
+    const r = new Rng(hash32('cache', id));
+    const credits = r.int(12, 40) * 10;
+    st.credits += credits;
+    const loot: string[] = [`${credits} cr`];
+    const roll = r.next();
+    if (roll < 0.2) {
+      st.warpCells++;
+      loot.push('a warp cell');
+    } else if (roll < 0.5) {
+      st.inventory[B.QUANTIUM] = (st.inventory[B.QUANTIUM] ?? 0) + 3;
+      loot.push('3 Quantium');
+    } else if (roll < 0.75) {
+      st.inventory[ITEM.SHIELD_CELL] = (st.inventory[ITEM.SHIELD_CELL] ?? 0) + 1;
+      loot.push('a shield cell');
+    } else {
+      st.inventory[ITEM.FUEL_CELL] = (st.inventory[ITEM.FUEL_CELL] ?? 0) + 2;
+      loot.push('2 fuel cells');
+    }
+    (st.caches ??= []).push(id);
+    audio.play('complete');
+    this.ctx.hud.toast(`CACHE OPENED: ${loot.join(', ').toUpperCase()}`, 'good', 4500);
+    this.ctx.save();
   }
 
   // ---------- planet outposts ----------

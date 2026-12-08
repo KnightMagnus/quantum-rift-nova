@@ -8,7 +8,7 @@ export type Location =
   | { mode: 'space'; pos: [number, number, number]; quat: [number, number, number, number] };
 
 export interface Discovery {
-  kind: 'system' | 'planet' | 'species' | 'anomaly';
+  kind: 'system' | 'planet' | 'species' | 'anomaly' | 'landmark';
   name: string; // generated name
   customName?: string;
   at: number; // universe time
@@ -44,6 +44,8 @@ export interface GameState {
   flags?: Record<string, boolean>;
   /** Items dropped at your last death on foot, waiting at that spot. */
   grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
+  /** Ruin caches already opened, by id. */
+  caches?: string[];
   /** Milestone tiers already rewarded, by milestone id. */
   milestones?: Record<string, number>;
   /** First-steps guide ids already rewarded. */
