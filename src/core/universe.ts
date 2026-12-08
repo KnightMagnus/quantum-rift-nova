@@ -600,4 +600,6 @@ export function stationPosition(sys: StarSystem, index: number, t: number, out: 
 export const worldKeys = {
   body: (galaxySeed: number, systemId: number, body: number) => `g${galaxySeed}:s${systemId}:b${body}`,
   station: (galaxySeed: number, systemId: number, station: number) => `g${galaxySeed}:s${systemId}:st${station}`,
+  /** The player's capital ship travels between systems, so its interior edits are keyed by the ship, not by where it is parked. */
+  carrier: (galaxySeed: number, carrierSeed: number) => `g${galaxySeed}:carrier${carrierSeed}`,
 };

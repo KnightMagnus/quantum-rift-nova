@@ -24,3 +24,12 @@ describe('ships for sale', () => {
     expect(swapPrice(cur, o)).toBe(o.price - tradeInValue(cur));
   });
 });
+
+describe('corvette part exchange', () => {
+  it('a corvette goes into storage, so it is worth nothing as a trade-in', async () => {
+    const { corvetteBlueprint, STARTER_MODULES } = await import('../src/ship/corvette');
+    const bp = corvetteBlueprint({ name: 'Test Wren', seed: 1, modules: [...STARTER_MODULES] });
+    expect(tradeInValue(bp)).toBe(0);
+    expect(tradeInValue(defaultShip())).toBeGreaterThan(0);
+  });
+});
