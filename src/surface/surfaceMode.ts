@@ -2563,6 +2563,7 @@ export class SurfaceMode implements Mode {
       biome ? `BIOME ${biome}` : '',
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
+      this.terrain?.cavernous ? `CAVE NETWORKS${p.pos.y < this.world!.surfaceY(p.pos.x, p.pos.z) - 4 ? '  ·  UNDERGROUND' : '  ·  look for sinkholes'}` : '',
       this.wardens ? (this.wardens.alerted ? `WARDENS ALERTED  ·  ${this.wardens.count} drones  ·  ${Math.ceil(this.wardens.alert)} s` : `WARDENS ${ACTIVITY_LABEL[this.wardens.activity]}${this.wardens.heat > 0.3 ? `  ·  WATCHING ${'!'.repeat(Math.ceil(this.wardens.heat * 3))}` : ''}`) : '',
     ].filter(Boolean);
     const here = this.inShip ? this.shipPos : p.pos;
