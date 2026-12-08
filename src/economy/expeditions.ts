@@ -1,7 +1,7 @@
 import { Rng } from '../core/rng';
 import { B } from '../core/blocks';
 import { ITEM } from '../core/state';
-import { TG } from './goods';
+import { TG, goodById } from './goods';
 
 // Carrier expeditions: send your crew off in the carrier's shuttles for a few minutes of real time,
 // then collect what they bring back. Pure rules here; the UI lives with the carrier's command desk.
@@ -62,4 +62,30 @@ export function expeditionReward(e: Expedition): ExpeditionReward {
     case 'survey':
       return { ok: true, credits: n(1600, 3000), goods: r.next() < 0.5 ? [[TG.DATA_CORES, n(1, 2)]] : [], note: 'New charts for the guild.' };
   }
+}
+
+/**
+ * Fit a reward into the ship's hold: trade goods beyond the free cargo space are sold on the spot at
+ * half their base price. Items and ore are not cargo and always fit.
+ */
+export function stowReward(r: ExpeditionReward, freeCargo: number): { goods: [number, number][]; sold: number; soldUnits: number } {
+  let free = Math.max(0, freeCargo);
+  let sold = 0,
+    soldUnits = 0;
+  const goods: [number, number][] = [];
+  for (const [id, n] of r.goods) {
+    const g = goodById(id);
+    if (!g?.cargo) {
+      goods.push([id, n]);
+      continue;
+    }
+    const keep = Math.min(n, free);
+    free -= keep;
+    if (keep > 0) goods.push([id, keep]);
+    if (n > keep) {
+      soldUnits += n - keep;
+      sold += Math.round((n - keep) * g.base * 0.5);
+    }
+  }
+  return { goods, sold, soldUnits };
 }

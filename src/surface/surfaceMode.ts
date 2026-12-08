@@ -38,7 +38,7 @@ import { esc } from '../ui/hud';
 import { cropGrowth } from './crops';
 import { Meteors } from './meteors';
 import { corvetteParams, corvetteKey, corvetteLayout, corvetteBlueprint, MODULES, MAX_MODULES, CORVETTE_PRICE, STARTER_MODULES, corvetteActive, type CorvetteModule } from '../ship/corvette';
-import { EXPEDITIONS, MAX_CREW, crewCost, expeditionReward, type ExpeditionKind } from '../economy/expeditions';
+import { EXPEDITIONS, MAX_CREW, crewCost, expeditionReward, stowReward, type ExpeditionKind } from '../economy/expeditions';
 import { PortalGate, portalSite, portalKey, portalArrival, WAKE_COST, type KnownPortal } from './portals';
 import { FishingLine, fishLiquid, biteDelay, catchFor, CAST_RANGE } from './fishing';
 import { derelictParams, derelictKey, derelictLayout, derelictLoot, cacheId } from '../station/derelict';
@@ -1399,8 +1399,13 @@ export class SurfaceMode implements Mode {
     if (col && e)
       col.onclick = () => {
         const r = expeditionReward(e);
+        // trade goods only fill the hold's free space; the rest is sold off at the desk
+        const fit = stowReward(r, cargoCapacity(shipStats(st.ship).cargo) - cargoUsed(st.inventory));
+        r.goods = fit.goods;
+        r.credits += fit.sold;
         st.credits += r.credits;
         for (const [id, n] of r.goods) st.inventory[id] = (st.inventory[id] ?? 0) + n;
+        if (fit.soldUnits) r.note += ` Hold full: ${fit.soldUnits} crates sold at the desk.`;
         c.expedition = undefined;
         st.stats.expeditions = (st.stats.expeditions ?? 0) + 1;
         audio.play(r.ok ? 'complete' : 'error');
@@ -1691,7 +1696,8 @@ export class SurfaceMode implements Mode {
   private settleShip() {
     const w = this.world!;
     if (this.kind !== 'body') return;
-    const y = w.surfaceY(this.shipPos.x, this.shipPos.z);
+    // settle onto the ground under the hull, so a ship parked beneath a floating isle stays there
+    const y = this.shipPos.y > 1 ? w.groundBelow(this.shipPos.x, this.shipPos.z, this.shipPos.y + 3) : w.surfaceY(this.shipPos.x, this.shipPos.z);
     if (y > 0) this.shipPos.y = y + 1;
     else if (this.shipPos.y <= 0) this.shipPos.y = 60;
   }
@@ -1712,7 +1718,7 @@ export class SurfaceMode implements Mode {
       st = this.stats!,
       world = this.world!;
     if (this.landing) {
-      const g = world.surfaceY(this.shipPos.x, this.shipPos.z);
+      const g = world.groundBelow(this.shipPos.x, this.shipPos.z, this.shipPos.y + 3);
       this.shipPitch *= 1 - Math.min(1, dt * 3);
       this.shipRoll *= 1 - Math.min(1, dt * 3);
       this.shipVel.multiplyScalar(1 - Math.min(1, dt * 3));
@@ -1761,8 +1767,8 @@ export class SurfaceMode implements Mode {
     this.shipRoll += (Math.max(-0.6, Math.min(0.6, turn)) - this.shipRoll) * Math.min(1, dt * 4);
     this.shipPos.addScaledVector(this.shipVel, dt);
 
-    // terrain collision: keep the hull above ground
-    const g = world.surfaceY(this.shipPos.x, this.shipPos.z);
+    // terrain collision: keep the hull above the ground under it (not on top of a floating isle overhead)
+    const g = world.groundBelow(this.shipPos.x, this.shipPos.z, this.shipPos.y + 3);
     if (g > 0 && this.shipPos.y < g + 1.2) {
       this.shipPos.y = g + 1.2;
       if (this.shipVel.y < 0) this.shipVel.y = 0;
@@ -1804,7 +1810,7 @@ export class SurfaceMode implements Mode {
     let prompt: string | null = null;
     const E = inp.pressed('KeyE');
     if (this.inShip) {
-      const g = this.world!.surfaceY(this.shipPos.x, this.shipPos.z);
+      const g = this.world!.groundBelow(this.shipPos.x, this.shipPos.z, this.shipPos.y + 3);
       const alt = g > 0 ? this.shipPos.y - g : 99;
       if (this.landing) prompt = 'LANDING...';
       else if (alt < 14) {

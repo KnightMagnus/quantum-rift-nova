@@ -342,6 +342,17 @@ export class VoxelWorld {
     return 0;
   }
 
+  /** Highest solid (or liquid) block at or below fromY, so things under an overhang see the ground beneath them. -1 if not loaded. */
+  groundBelow(x: number, z: number, fromY: number): number {
+    const [c] = this.locate(x, 0, z);
+    if (!c || !c.voxels) return -1;
+    for (let y = Math.min(HEIGHT - 1, Math.floor(fromY)); y > 0; y--) {
+      const b = this.getBlock(x, y, z);
+      if (isSolid(b) || BLOCKS[b]?.liquid) return y;
+    }
+    return 0;
+  }
+
   /** Voxel DDA raycast. */
   raycast(o: THREE.Vector3, d: THREE.Vector3, maxDist: number, hitLiquid = false): RayHit | null {
     let x = Math.floor(o.x),

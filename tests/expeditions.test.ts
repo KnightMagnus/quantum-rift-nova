@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { expeditionReward, expeditionDone, EXPEDITIONS, crewCost, type Expedition } from '../src/economy/expeditions';
+import { expeditionReward, expeditionDone, stowReward, EXPEDITIONS, crewCost, type Expedition } from '../src/economy/expeditions';
+import { TG } from '../src/economy/goods';
+import { ITEM } from '../src/core/state';
 
 describe('carrier expeditions', () => {
   it('finish after their time and pay out deterministically', () => {
@@ -24,5 +26,19 @@ describe('carrier expeditions', () => {
       expect(okRuns).toBeGreaterThan(200);
     }
     expect(crewCost(1)).toBeLessThan(crewCost(3));
+  });
+});
+
+describe('stowReward', () => {
+  it('sells trade goods that do not fit the hold, keeps items', () => {
+    const r = { ok: true, credits: 100, goods: [[TG.SALVAGE, 5], [ITEM.FUEL_CELL, 2]] as [number, number][], note: '' };
+    const full = stowReward(r, 2);
+    expect(full.goods).toEqual([[TG.SALVAGE, 2], [ITEM.FUEL_CELL, 2]]);
+    expect(full.soldUnits).toBe(3);
+    expect(full.sold).toBeGreaterThan(0);
+    const roomy = stowReward(r, 50);
+    expect(roomy.goods).toEqual(r.goods);
+    expect(roomy.sold).toBe(0);
+    expect(stowReward(r, -3).goods).toEqual([[ITEM.FUEL_CELL, 2]]);
   });
 });

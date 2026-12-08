@@ -217,9 +217,9 @@ export class FaunaManager {
   }
 
   // ---------- world queries ----------
-  /** Standing height at a column, or null if unloaded / liquid. */
-  private groundAt(x: number, z: number): number | null {
-    const sy = this.world.surfaceY(x, z);
+  /** Standing height at a column, or null if unloaded / liquid. With fromY, the ground at or below it (so walkers pass under floating isles). */
+  private groundAt(x: number, z: number, fromY?: number): number | null {
+    const sy = fromY === undefined ? this.world.surfaceY(x, z) : this.world.groundBelow(x, z, fromY);
     if (sy < 0) return null;
     const b = this.world.getBlock(x, sy, z);
     if (b > 0 && BLOCKS[b]?.liquid) return null;
@@ -447,7 +447,8 @@ export class FaunaManager {
     else if (c.state === 'chase') speed = sp.speed * 1.25;
     c.moveNow += (speed - c.moveNow) * Math.min(1, dt * 5);
 
-    const gHere = this.groundAt(c.pos.x, c.pos.z);
+    const reachY = c.pos.y + 2.5; // highest ledge a walker can reach
+    const gHere = this.groundAt(c.pos.x, c.pos.z, reachY);
     if (c.moveNow > 0.05) {
       const tx = c.target.x - c.pos.x,
         tz = c.target.z - c.pos.z;
@@ -456,7 +457,7 @@ export class FaunaManager {
       const step = c.moveNow * dt;
       const nx = c.pos.x + Math.sin(c.yaw) * step,
         nz = c.pos.z + Math.cos(c.yaw) * step;
-      const g = this.groundAt(nx, nz);
+      const g = this.groundAt(nx, nz, reachY);
       const climb = g === null ? Infinity : g - c.pos.y;
       const onGround = gHere !== null && c.pos.y <= gHere + 0.05;
       if (climb <= 1.05) {
@@ -474,7 +475,7 @@ export class FaunaManager {
       }
     }
     // gravity + ground snap
-    const g = this.groundAt(c.pos.x, c.pos.z);
+    const g = this.groundAt(c.pos.x, c.pos.z, c.pos.y + 2.5);
     if (g === null) {
       c.vy = 0; // unloaded or liquid underfoot: hold still
       return;
