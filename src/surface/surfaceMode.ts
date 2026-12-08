@@ -217,7 +217,7 @@ export class SurfaceMode implements Mode {
       this.planet = null;
       this.terrain = null;
       // ':h2' = open-hangar layout; edits made in the old layout would land in the wrong rooms
-      key = worldKeys.station(ctx.state.galaxySeed, sys.id, args.station) + ':h2';
+      key = (info.carrier ? worldKeys.carrier(ctx.state.galaxySeed, info.seed) : worldKeys.station(ctx.state.galaxySeed, sys.id, args.station)) + ':h2';
       this.world = new VoxelWorld(this.stationP, key, ctx.edits, 5);
       worldUniforms.uCurve.value = 0;
     }
@@ -853,7 +853,7 @@ export class SurfaceMode implements Mode {
       .join('');
     const el = ctx.hud.openPanel(
       'SHIP BROKER',
-      `<p class="muted">Every ship parked on a pad is for sale while it sits here. Your ${ctx.state.ship.name || 'ship'} goes in part exchange for <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>. Credits: ${ctx.state.credits}.</p>` +
+      `<p class="muted">Every ship parked on a pad is for sale while it sits here. Your ${ctx.state.ship.name || 'ship'} ${ctx.state.ship.kept ? 'goes into storage here (no part exchange)' : `goes in part exchange for <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>`}. Credits: ${ctx.state.credits}.</p>` +
         (rows ? `<table><tr><th>Ship</th><th>Price</th><th>You pay</th><th></th></tr>${rows}</table>` : '<p>No ships on the pads right now. Traffic comes and goes; check back soon.</p>') +
         this.corvetteOffer() +
         this.carrierOffer(),
@@ -992,7 +992,7 @@ export class SurfaceMode implements Mode {
     const el = ctx.hud.openPanel(
       o.bp.name.toUpperCase(),
       `<p>${o.cls} for sale · asking <b>${o.price} cr</b></p><p class="muted">${specLine(o.bp)}</p>` +
-        `<p>Trade-in for your ${ctx.state.ship.name || 'ship'}: <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>. You pay <b class="${net > ctx.state.credits ? 'bad' : 'good'}">${net >= 0 ? net + ' cr' : 'nothing, and get ' + -net + ' cr back'}</b>.</p>` +
+        `<p>${ctx.state.ship.kept ? `Your ${ctx.state.ship.name} goes into storage here.` : `Trade-in for your ${ctx.state.ship.name || 'ship'}: <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>.`} You pay <b class="${net > ctx.state.credits ? 'bad' : 'good'}">${net >= 0 ? net + ' cr' : 'nothing, and get ' + -net + ' cr back'}</b>.</p>` +
         `<button id="buy-ship" ${net > ctx.state.credits ? 'disabled' : ''}>BUY AND SWAP</button>`,
     );
     const b = el.querySelector<HTMLButtonElement>('#buy-ship');
@@ -1326,7 +1326,10 @@ export class SurfaceMode implements Mode {
     const sys = ctx.system();
     const here = this.world!.key;
     const where = (wk: string) => {
-      const m = /^g\d+:s(\d+):(b|st)(\d+)$/.exec(wk);
+      if (/^g\d+:carrier\d+/.test(wk)) return ctx.state.carrier?.name ?? 'CAPITAL SHIP';
+      if (wk.startsWith('corvette:')) return ctx.state.corvette?.name ?? 'CORVETTE';
+      // station keys carry a layout suffix (':h2')
+      const m = /^g\d+:s(\d+):(b|st)(\d+)(?::\w+)?$/.exec(wk);
       if (!m) return wk;
       const sid = Number(m[1]),
         i = Number(m[3]);
@@ -1996,6 +1999,13 @@ export class SurfaceMode implements Mode {
     const tx = p.x + f.x * rad + side.x * rad * 0.6,
       tz = p.z + f.z * rad + side.z * rad * 0.6;
     const g = this.world!.surfaceY(tx, tz);
+    // the topmost block is the landing spot: under an overhang, a floating isle or in a cave the ship
+    // would set down on top of it, out of reach
+    if (g > p.y + 3) {
+      audio.play('error');
+      this.ctx.hud.toast('No clear sky to land in here. Step out into the open and call again', 'warn');
+      return;
+    }
     st.shipFuel -= SHIP_CALL_FUEL;
     const fx = p.x + this.wd(this.shipPos.x - p.x),
       fz = p.z + this.wd(this.shipPos.z - p.z);
