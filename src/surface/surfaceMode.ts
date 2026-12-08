@@ -33,11 +33,12 @@ import { ITEM, autoFuelCell } from '../core/state';
 import type { SaleShip } from '../ship/forSale';
 import { stationLayout, type Kiosk } from '../station/stationGen';
 import { swapPrice, tradeInValue, specLine } from '../ship/forSale';
-import { cargoCapacity, cargoUsed, TG } from '../economy/goods';
+import { cargoCapacity, cargoUsed, TG, goodName } from '../economy/goods';
 import { esc } from '../ui/hud';
 import { cropGrowth } from './crops';
 import { Meteors } from './meteors';
 import { corvetteParams, corvetteKey, corvetteLayout, corvetteBlueprint, MODULES, MAX_MODULES, CORVETTE_PRICE, STARTER_MODULES, corvetteActive, type CorvetteModule } from '../ship/corvette';
+import { EXPEDITIONS, MAX_CREW, crewCost, expeditionReward, type ExpeditionKind } from '../economy/expeditions';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -825,7 +826,8 @@ export class SurfaceMode implements Mode {
         this.openSuitShop();
         break;
       case 'cantina':
-        this.openCantina();
+        if (ctx.system().stations[this.index]?.carrier) this.openCommand();
+        else this.openCantina();
         break;
     }
   }
@@ -1085,6 +1087,68 @@ export class SurfaceMode implements Mode {
         suit.energy = suit.shield = suit.jet = 1;
         audio.play('buy');
         this.openSuitShop();
+      };
+  }
+
+  /** The carrier's command desk: hire crew, send them out on expeditions, collect what they bring back. */
+  private openCommand() {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const c = st.carrier;
+    if (!c) return;
+    const crew = c.crew ?? 1;
+    const e = c.expedition;
+    let body = `<p class="muted">The ${esc(c.name)} runs on a skeleton crew of <b>${crew}</b>. More hands bring back bigger hauls and run into less trouble.</p>`;
+    if (crew < MAX_CREW) body += `<p><button id="hire" ${st.credits < crewCost(crew) ? 'disabled' : ''}>HIRE CREW MEMBER (${crewCost(crew).toLocaleString()} cr)</button></p>`;
+    if (e) {
+      const info = EXPEDITIONS[e.kind];
+      const left = info.minutes * 60 - (st.time - e.start);
+      body += `<h3>OUT ON A ${info.name.toUpperCase()}</h3>` +
+        (left > 0 ? `<p>Back in about <b>${Math.ceil(left / 60)} min</b>.</p>` : `<p class="good">The shuttle is back in the hangar.</p><p><button id="collect">COLLECT</button></p>`);
+    } else {
+      body += `<h3>EXPEDITIONS</h3><table>${(Object.keys(EXPEDITIONS) as ExpeditionKind[])
+        .map((k) => {
+          const x = EXPEDITIONS[k];
+          return `<tr><td>${x.name}<br><span class="muted">${x.desc} ${x.minutes} min.</span></td><td style="white-space:nowrap">${x.cost} cr</td><td><button data-send="${k}" ${st.credits < x.cost ? 'disabled' : ''}>SEND</button></td></tr>`;
+        })
+        .join('')}</table>`;
+    }
+    const el = ctx.hud.openPanel('COMMAND DESK', body);
+    const hire = el.querySelector<HTMLButtonElement>('#hire');
+    if (hire)
+      hire.onclick = () => {
+        if (st.credits < crewCost(crew)) return;
+        st.credits -= crewCost(crew);
+        c.crew = crew + 1;
+        audio.play('buy');
+        ctx.save();
+        this.openCommand();
+      };
+    el.querySelectorAll<HTMLButtonElement>('[data-send]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.dataset.send as ExpeditionKind;
+        if (c.expedition || st.credits < EXPEDITIONS[k].cost) return;
+        st.credits -= EXPEDITIONS[k].cost;
+        c.expedition = { kind: k, start: st.time, seed: hash32('expedition', c.seed, Math.floor(st.time)), crew };
+        audio.play('accept');
+        ctx.hud.toast(`${EXPEDITIONS[k].name.toUpperCase()} LAUNCHED · back in ${EXPEDITIONS[k].minutes} min`, 'good', 4000);
+        ctx.save();
+        this.openCommand();
+      };
+    });
+    const col = el.querySelector<HTMLButtonElement>('#collect');
+    if (col && e)
+      col.onclick = () => {
+        const r = expeditionReward(e);
+        st.credits += r.credits;
+        for (const [id, n] of r.goods) st.inventory[id] = (st.inventory[id] ?? 0) + n;
+        c.expedition = undefined;
+        st.stats.expeditions = (st.stats.expeditions ?? 0) + 1;
+        audio.play(r.ok ? 'complete' : 'error');
+        const what = [r.credits ? `${r.credits} cr` : '', ...r.goods.map(([id, n]) => `${n}× ${goodName(id)}`)].filter(Boolean).join(', ');
+        ctx.hud.toast(r.ok ? `${r.note.toUpperCase()} ${what}` : r.note.toUpperCase(), r.ok ? 'good' : 'warn', 6000);
+        ctx.save();
+        this.openCommand();
       };
   }
 
@@ -1571,7 +1635,7 @@ export class SurfaceMode implements Mode {
       } else if (this.life && !ctx.hud.panelOpen && (this.life.kioskAt(p.pos) || this.life.parkedNear(p.pos))) {
         const k = this.life.kioskAt(p.pos);
         if (k) {
-          prompt = `[E] ${KIOSK_LABEL[k.kind]}`;
+          prompt = `[E] ${k.kind === 'cantina' && ctx.system().stations[this.index]?.carrier ? 'Command desk (crew and expeditions)' : KIOSK_LABEL[k.kind]}`;
           if (E) this.useKiosk(k);
         } else {
           const v = this.life.parkedNear(p.pos)!;
