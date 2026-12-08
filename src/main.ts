@@ -17,6 +17,7 @@ import { makeMode, openTrade, defaultShip, shipStats } from './integration';
 import { settings, saveSettings, onSettings } from './core/settings';
 import { GUIDE, GUIDE_REWARD, nextStep, collectGuide, MILESTONES, TIER_NAMES, tierOf, tierReward, collectMilestones } from './core/guide';
 import { missionProgress } from './economy/missions';
+import { corvetteActive } from './ship/corvette';
 
 const SLOTS = ['slot1', 'slot2', 'slot3'];
 let SLOT = localStorage.getItem('qrnova.slot') ?? 'slot1';
@@ -207,6 +208,8 @@ async function title() {
   };
   const go = (s: GameState, e: EditStore) => {
     audio.unlock();
+    // saves from before corvettes were marked as kept hulls
+    if (s.corvette && corvetteActive(s.ship, s.corvette)) s.ship.kept = true;
     state = s;
     edits = e;
     el.style.display = 'none';
