@@ -26,6 +26,7 @@ import { isToggleable } from '../core/blocks';
 import { StationLife } from '../station/stationLife';
 import { ScanPulse, SCAN_COOLDOWN, pulseRadius } from './scanPulse';
 import { Wrecks, salvageFor, type WreckSite } from './wrecks';
+import { PlanetTraffic, type PadVisitor } from './planetTraffic';
 import { offersFor, startMission, missionProgress, canTurnIn, cargoNote, MAX_MISSIONS, MissionTracker } from '../economy/missions';
 import { ITEM, autoFuelCell } from '../core/state';
 import type { SaleShip } from '../ship/forSale';
@@ -85,6 +86,7 @@ export class SurfaceMode implements Mode {
   private pulse: ScanPulse | null = null;
   private pulseCd = 0;
   private wrecks: Wrecks | null = null;
+  private traffic: PlanetTraffic | null = null;
   private jobs = new MissionTracker();
   private graveMesh: THREE.Mesh | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
@@ -177,6 +179,8 @@ export class SurfaceMode implements Mode {
       this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
       this.scene.add(this.wrecks.group);
       this.player.extraSolid = (x, y, z) => this.wrecks?.solidAt(x, y, z) ?? false;
+      this.traffic = new PlanetTraffic(this.planet.seed, sys.faction);
+      this.scene.add(this.traffic.group);
     }
     try {
       this.player.thirdPerson = localStorage.getItem(TP_KEY) === '1';
@@ -338,6 +342,8 @@ export class SurfaceMode implements Mode {
     this.pulse = null;
     this.wrecks?.dispose();
     this.wrecks = null;
+    this.traffic?.dispose();
+    this.traffic = null;
     this.graveMesh = null;
     this.fauna?.dispose();
     this.fauna = null;
@@ -492,6 +498,20 @@ export class SurfaceMode implements Mode {
     const fp = this.inShip ? this.shipPos : player.pos;
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
+    if (this.traffic && this.terrain) {
+      const W = this.world!.W;
+      const posts = this.terrain.landmarksNear(fp.x - 220, fp.z - 220, fp.x + 220, fp.z + 220).filter((l) => l.kind === 'outpost');
+      let best: (typeof posts)[number] | null = null,
+        bd = 220;
+      for (const l of posts) {
+        const d = Math.hypot(this.wd(l.x - fp.x), this.wd(l.z - fp.z));
+        if (d < bd) {
+          bd = d;
+          best = l;
+        }
+      }
+      this.traffic.update(dt, fp.x, fp.z, best, W);
+    }
     const bite = this.inShip ? 0 : (this.fauna?.attackDamage?.() ?? 0);
     if (bite > 0) {
       const suit = state.suit;
@@ -681,7 +701,7 @@ export class SurfaceMode implements Mode {
     el.querySelectorAll<HTMLButtonElement>('button[data-buy]').forEach((b) => (b.onclick = () => this.buyShip(list[Number(b.dataset.buy)])));
   }
 
-  private openShipOffer(v: NonNullable<ReturnType<StationLife['parkedNear']>>) {
+  private openShipOffer(v: NonNullable<ReturnType<StationLife['parkedNear']>> | PadVisitor) {
     const ctx = this.ctx;
     const o = v.offer!;
     const net = swapPrice(ctx.state.ship, o);
@@ -696,7 +716,7 @@ export class SurfaceMode implements Mode {
     if (b) b.onclick = () => this.buyShip(v);
   }
 
-  private buyShip(v: NonNullable<ReturnType<StationLife['parkedNear']>>) {
+  private buyShip(v: NonNullable<ReturnType<StationLife['parkedNear']>> | PadVisitor) {
     const ctx = this.ctx;
     const st = ctx.state;
     if (!v.offer || v.phase !== 'parked') {
@@ -724,13 +744,19 @@ export class SurfaceMode implements Mode {
       this.shipObj.removeFromParent();
       disposeShipMesh(this.shipObj);
     }
-    this.shipObj = buildShipMesh(st.ship, { curved: false });
+    const onPlanet = this.kind === 'body';
+    this.shipObj = buildShipMesh(st.ship, { curved: onPlanet });
     this.scene.add(this.shipObj);
+    if (onPlanet && 'outpost' in v) {
+      // the new ship stays on the outpost pad where it landed; the old one is traded in
+      this.shipPos.copy(v.pad);
+      this.shipParked = true;
+      this.traffic?.sold(v);
+    } else if ('visit' in v && !('outpost' in v)) this.life?.sold(v);
     this.placeShipMesh();
-    this.life?.sold(v);
     audio.play('buy');
     ctx.hud.closePanel();
-    ctx.hud.toast(`BOUGHT THE ${st.ship.name.toUpperCase()}. SHE IS WAITING ON YOUR PAD.`, 'good', 5000);
+    ctx.hud.toast(onPlanet ? `BOUGHT THE ${st.ship.name.toUpperCase()}. SHE IS ON THE OUTPOST PAD.` : `BOUGHT THE ${st.ship.name.toUpperCase()}. SHE IS WAITING ON YOUR PAD.`, 'good', 5000);
     ctx.save();
   }
 
@@ -1179,6 +1205,10 @@ export class SurfaceMode implements Mode {
             audio.play('undock');
           }
         }
+      } else if (this.traffic && !ctx.hud.panelOpen && this.traffic.parkedNear(p.pos)) {
+        const v = this.traffic.parkedNear(p.pos)!;
+        prompt = `[E] ${v.offer!.cls} for sale: ${v.offer!.bp.name} (${v.offer!.price} cr)`;
+        if (E) this.openShipOffer(v);
       } else if (this.graveHere() && Math.hypot(this.wd(ctx.state.grave!.x - p.pos.x), this.wd(ctx.state.grave!.z - p.pos.z)) < 3 && Math.abs(ctx.state.grave!.y - p.pos.y) < 4) {
         prompt = '[E] Recover your dropped items';
         if (E) this.recoverGrave();
