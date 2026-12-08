@@ -2,6 +2,7 @@ import { MissionTracker } from '../economy/missions';
 import { autoFuelCell, ITEM } from '../core/state';
 import { CargoPods, podLoot } from './cargoPods';
 import { plotRoute } from '../galaxy/route';
+import { corvetteActive } from '../ship/corvette';
 import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
@@ -961,6 +962,16 @@ export class SpaceMode implements Mode {
         return;
       }
       if (input.pressed('KeyX')) this.jettison();
+      if (input.pressed('KeyI') && corvetteActive(st.ship, st.corvette)) {
+        if (hostilesNear) ctx.hud.toast('NOT WITH HOSTILES NEAR', 'warn', 2000);
+        else {
+          // the ship holds station while you walk its decks
+          this.flight.reset();
+          this.saveLocation();
+          ctx.switchMode({ mode: 'surface', kind: 'ship', arrival: 'helm' });
+          return;
+        }
+      }
       if (dockable >= 0 && input.pressed('KeyE')) this.beginDock(dockable);
       this.fireCd -= dt;
       const noGuns = this.stats.firepower <= 0;
@@ -1345,7 +1356,7 @@ export class SpaceMode implements Mode {
         `${FACTIONS[sys.faction].name.toUpperCase()}  DANGER ${'#'.repeat(Math.round(sys.danger * 5)).padEnd(5, '.')}${this.wanted ? '  WANTED' : ''}`,
         `SPD ${Math.round(this.flight.speed()).toString().padStart(4)} u/s   ${modeLabel}${!blockReason || mode === 'pulse' ? '' : '  [' + blockReason + ']'}`,
         `CR ${Math.floor(st.credits)}   CARGO ${cargoUsed(st.inventory)}/${cap}   WARP ${st.warpCells}`,
-        `W/S THR  SHIFT BOOST  TAB PULSE  T TARGET  G MAP  X DROP  RMB MINE`,
+        `W/S THR  SHIFT BOOST  TAB PULSE  T TARGET  G MAP  X DROP  RMB MINE${corvetteActive(st.ship, st.corvette) ? '  I WALK INSIDE' : ''}`,
         ...(this.jobs.line(st) ? [this.jobs.line(st)!] : []),
       ].join('\n'),
     );

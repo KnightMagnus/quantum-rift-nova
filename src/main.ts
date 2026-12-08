@@ -252,6 +252,7 @@ function help() {
       <tr><td>Hold Tab or J</td><td>pulse drive (in-system cruise)</td></tr>
       <tr><td>LMB</td><td>fire lasers (if fitted)</td></tr>
       <tr><td>T / G / X</td><td>cycle target / galaxy map + warp / jettison cargo</td></tr>
+      <tr><td>I</td><td>leave the helm and walk around inside your corvette</td></tr>
       <tr><td>Climb above 150</td><td>leave a planet's atmosphere</td></tr>
       <tr><th>GENERAL</th><th></th></tr>
       <tr><td>F2</td><td>hide / show the HUD (screenshots)</td></tr>

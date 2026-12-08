@@ -2,6 +2,7 @@ import { CHUNK, HEIGHT, type PlanetPalette } from '../world/planet';
 import { B } from '../core/blocks';
 import { Rng, hash32 } from '../core/rng';
 import type { StationInfo, StarSystem, Economy, StationArchetype } from '../core/universe';
+import { buildCorvette, type CorvetteState } from '../ship/corvette';
 
 // Procedural station interiors: a grid of room modules joined by corridors, built as a bounded voxel world.
 // The plan (which room goes where) is cheap and pure, so the layout can be queried without generating chunks.
@@ -94,7 +95,7 @@ const FACTION_TINT: [number, number, number][] = [
   [150, 120, 170], // Unclaimed: dusty violet
 ];
 
-function stationPalette(seed: number, faction = 0, archetype: StationArchetype = 'cluster'): PlanetPalette {
+export function stationPalette(seed: number, faction = 0, archetype: StationArchetype = 'cluster'): PlanetPalette {
   const r = new Rng(hash32('station-pal', seed));
   const ft = FACTION_TINT[faction] ?? FACTION_TINT[0];
   const tint = (k: number): [number, number, number] => [Math.round(ft[0] * k), Math.round(ft[1] * k), Math.round(ft[2] * k)];
@@ -493,6 +494,9 @@ export class StationGen {
   }
 
   private build(): Uint8Array {
+    // walkable ships reuse the bounded-world plumbing with their own builder
+    const corvette = (this.p as StationParams & { corvette?: CorvetteState }).corvette;
+    if (this.p.archetype === 'corvette' && corvette) return buildCorvette(corvette);
     const W = this.W;
     const vox = new Uint8Array(W * W * HEIGHT);
     const at = (x: number, y: number, z: number) => (y * W + z) * W + x;
