@@ -1,3 +1,4 @@
+import { expeditionDone, EXPEDITIONS } from './economy/expeditions';
 import * as THREE from 'three';
 import { PixelRenderer } from './core/renderer';
 import { quality } from './core/quality';
@@ -401,6 +402,12 @@ function frame(now: number) {
   guideTimer += dt;
   if (guideTimer > 0.5) {
     guideTimer = 0;
+    const exp = state.carrier?.expedition;
+    if (exp && !exp.told && expeditionDone(exp, state.time)) {
+      exp.told = true;
+      hud.toast(`${EXPEDITIONS[exp.kind].name.toUpperCase()} IS BACK · collect at the ${state.carrier!.name} command desk`, 'good', 6000);
+      audio.play('complete');
+    }
     for (const g of collectGuide(state)) hud.toast(`DONE: ${g.text.toUpperCase()}  +${GUIDE_REWARD} cr`, 'good', 3500);
     for (const [m, t] of collectMilestones(state)) {
       hud.toast(`MILESTONE: ${m.name.toUpperCase()} ${TIER_NAMES[t].toUpperCase()}  ·  ${m.tiers[t].toLocaleString()} ${m.unit}  +${tierReward(t)} cr`, 'good', 5000);

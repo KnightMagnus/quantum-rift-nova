@@ -1,4 +1,5 @@
 import type { CorvetteState } from '../ship/corvette';
+import type { Expedition } from '../economy/expeditions';
 import type { ShipBlueprint } from '../ship/types';
 
 // Everything that gets saved. World edits are stored separately (save/edits.ts).
@@ -38,7 +39,7 @@ export interface GameState {
   visitedSystems: number[];
   market: Record<string, Record<string, number>>; // stationKey -> commodity -> stock delta (player trading moves prices)
   location: Location;
-  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number; tamed?: number };
+  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number; tamed?: number; expeditions?: number };
   /** Accepted cantina jobs (economy/missions.ts). */
   missions?: Mission[];
   /** One-off milestones (boarded, orbit, docked...) for the first-steps guide. */
@@ -50,7 +51,7 @@ export interface GameState {
   /** Owned corvette (a ship you can walk around in). It is the active ship while st.ship is its blueprint. */
   corvette?: CorvetteState;
   /** Owned capital ship: name, the system it is parked in and where. It follows you on every warp. */
-  carrier?: { name: string; seed: number; system: number; pos: [number, number, number]; yaw: number };
+  carrier?: { name: string; seed: number; system: number; pos: [number, number, number]; yaw: number; crew?: number; expedition?: Expedition };
   /** Final system of a plotted multi-jump route, if one is active. */
   routeTo?: number;
   /** Personal waypoint, dropped with K on a planet. */
