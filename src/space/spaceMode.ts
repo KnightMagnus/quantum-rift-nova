@@ -1,5 +1,6 @@
 import { MissionTracker } from '../economy/missions';
 import { autoFuelCell, ITEM } from '../core/state';
+import { CargoPods, podLoot } from './cargoPods';
 import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
@@ -64,6 +65,7 @@ export class SpaceMode implements Mode {
   private dust = new Dust();
   private tunnel = new WarpTunnel();
   private overlay: SpaceOverlay | null = null;
+  private pods = new CargoPods();
   private target: TargetRef | null = null;
   private camOffset = new THREE.Vector3(0, 6, -20);
   private fireCd = 0;
@@ -87,7 +89,7 @@ export class SpaceMode implements Mode {
 
   constructor(private ctx: GameCtx) {
     this.scene.background = new THREE.Color(0x030208);
-    this.scene.add(this.ship, this.bolts.group, this.particles.group, this.dust.points, this.tunnel.lines);
+    this.scene.add(this.ship, this.bolts.group, this.particles.group, this.dust.points, this.tunnel.lines, this.pods.root);
     // mining beam: a few jittering segments from the nose to the rock
     const bg = new THREE.BufferGeometry();
     bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * 3 * 2), 3));
@@ -112,6 +114,7 @@ export class SpaceMode implements Mode {
       (this.dust.points.material as THREE.PointsMaterial).color.setHex(this.view.dustColor);
       this.beltShown = -1;
       this.clearNpcs();
+      this.pods.clear();
       this.wanted = false;
     }
     this.rebuildShip();
@@ -282,6 +285,26 @@ export class SpaceMode implements Mode {
   }
 
   // ---------------------------------------------------------------- traffic
+
+  private scoopPod(seed: number) {
+    const st = this.ctx.state;
+    const loot = podLoot(seed, cargoCapacity(this.stats.cargo) - cargoUsed(st.inventory));
+    const parts: string[] = [];
+    for (const [id, n] of loot.goods) {
+      st.inventory[id] = (st.inventory[id] ?? 0) + n;
+      parts.push(`${n} ${goodName(id)}`);
+    }
+    if (loot.cells) {
+      st.inventory[ITEM.FUEL_CELL] = (st.inventory[ITEM.FUEL_CELL] ?? 0) + loot.cells;
+      parts.push(`${loot.cells} Fuel Cell`);
+    }
+    if (loot.credits) {
+      st.credits += loot.credits;
+      parts.push(`${loot.credits} cr`);
+    }
+    audio.play('pickup');
+    this.ctx.hud.toast(`CARGO POD SCOOPED  ${parts.join(', ')}`, 'good');
+  }
 
   private clearNpcs() {
     for (const n of this.npcs) disposeNpc(n);
@@ -877,6 +900,10 @@ export class SpaceMode implements Mode {
       this.locTimer = 0;
       this.saveLocation();
     }
+    // drifting cargo pods
+    const scooped = this.pods.update(dt, this.ship, this.shipRadius(), flying && !hostilesNear && dockable < 0 && !this.flight.pulsing);
+    if (scooped !== null) this.scoopPod(scooped);
+
     this.drawHud(dockable, blockReason, hostilesNear);
   }
 
@@ -1239,6 +1266,10 @@ export class SpaceMode implements Mode {
 
     // overlay
     const blips: Blip[] = [];
+    for (const p of this.pods.list) {
+      const d = p.obj.position.distanceTo(sp);
+      blips.push({ pos: p.obj.position, color: '#ffd27a', label: d < 2500 ? `Cargo pod ${fmtD(d)}` : undefined, kind: 'ship', mark: d < 2500 });
+    }
     // labels only for the target and things close enough to matter, so the view stays readable
     v.bodies.forEach((bv) => {
       const d = sp.distanceTo(bv.group.position) - bv.body.radius;
