@@ -30,7 +30,7 @@ export function wreckSites(p: PlanetParams): WreckSite[] {
     const x = Math.floor(hashFloat('wreck-x', p.seed, tries) * W) + 0.5,
       z = Math.floor(hashFloat('wreck-z', p.seed, tries) * W) + 0.5;
     const c = gen.column(x, z);
-    if (c.height <= p.seaLevel + 1) continue;
+    if (c.height <= p.seaLevel + 1 || gen.caveShaft(x, z, 6)) continue;
     // keep sites apart
     if (out.some((s) => Math.hypot(wrap(s.x - x, W), wrap(s.z - z, W)) < W / (n + 1))) continue;
     out.push({ id: `wreck:${p.seed}:${i++}`, x, z, y: c.height, seed: hash32('wreck', p.seed, tries) });

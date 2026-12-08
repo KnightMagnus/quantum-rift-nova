@@ -67,6 +67,7 @@ interface Chamber {
 }
 
 const TAU = Math.PI * 2;
+const SHAFT_T = 0.62; // sinkhole noise threshold on cave-network worlds
 const CELL = 64; // landmark / chamber grid, in blocks (planet sizes are multiples of 4 chunks)
 const LM_MAX_R = 34; // no landmark reaches further than this from its anchor
 const FLORA_M = 8; // flora may reach this far into neighbouring chunks
@@ -430,6 +431,20 @@ export class TerrainGen {
     return ch;
   }
 
+  /** Floor of the sinkhole shaft through this column (open from there to the surface), or HEIGHT for none. */
+  private shaftFloor(wx: number, wz: number, h: number): number {
+    const p = this.p;
+    if (!this.cavernous || h <= p.seaLevel + 3 || this.n3g(wx / 70, 17.1, wz / 70) <= SHAFT_T) return HEIGHT;
+    return Math.max(8, Math.min(h - 6, Math.max(18, p.lakeLevel + 8) - 2));
+  }
+
+  /** Whether a sinkhole shaft opens within r blocks of (x, z): spots to keep ships, gates and wrecks off. */
+  caveShaft(x: number, z: number, r = 0): boolean {
+    if (!this.cavernous) return false;
+    const pts = r > 0 ? [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]] : [[0, 0]];
+    return pts.some(([dx, dz]) => this.n3g((x + dx) / 70, 17.1, (z + dz) / 70) > SHAFT_T - 0.04);
+  }
+
   /** The landmark of a grid cell, if any. Pure function of the cell. */
   landmark(ci: number, cj: number): Landmark | null {
     ci = ((ci % this.nCells) + this.nCells) % this.nCells;
@@ -562,8 +577,7 @@ export class TerrainGen {
         const mouth = h > sea + 3 && this.n3c(wx / 40, 91.3, wz / 40) > (cav ? 0.35 : 0.5);
         const crust = mouth ? -1 : h < sea + 3 ? 6 : 3;
         // sinkholes: round shafts from the surface straight down into the network
-        const shaft = cav && h > sea + 3 ? this.n3g(wx / 70, 17.1, wz / 70) : -1;
-        const shaftFloor = shaft > 0.62 ? Math.max(8, Math.min(h - 6, galleryY - 2)) : HEIGHT;
+        const shaftFloor = this.shaftFloor(wx, wz, h);
         const deepB = 4 + (hash32('deep', p.seed, wx, wz) & 3);
         const top_y = Math.max(h, sea, col.poolLevel);
         for (let y = 0; y <= top_y; y++) {
@@ -575,7 +589,7 @@ export class TerrainGen {
           else if (col.pool && y <= col.poolLevel) b = col.pool;
           else if (y <= sea) b = col.frozen && y === sea ? B.ICE : liquidBlock;
 
-          if (y < h && y > 2 && b !== B.CORE) {
+          if ((y < h || (y === h && shaftFloor < HEIGHT)) && y > 2 && b !== B.CORE) {
             // ---- caves: spaghetti tunnels + cheese caverns, flooded below the lake level ----
             let carve = y >= shaftFloor;
             if (!carve && cav && y > 6 && y < h - 4) {
@@ -689,6 +703,7 @@ export class TerrainGen {
           if (col.height < p.seaLevel || col.ocean) continue;
           if (col.pool && biome.flora !== 'mangrove' && biome.flora !== 'snag') continue;
         }
+        if (this.shaftFloor(wx, wz, col.height) < HEIGHT) continue; // nothing grows on thin air over a sinkhole
         this.plant(out, lx, col.height + 1, lz, biome, hash32('plant', p.seed, wx, wz));
       }
     }

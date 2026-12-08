@@ -458,7 +458,7 @@ export class SurfaceMode implements Mode {
         z = hashFloat('lz', seed, i) * W;
       const c = t.column(x, z);
       if (this.planet!.special === 'ringworld') return [x, W * 0.5];
-      if (c.height > this.planet!.seaLevel + 1 && c.rift < 0.3) return [x, z];
+      if (c.height > this.planet!.seaLevel + 1 && c.rift < 0.3 && !t.caveShaft(x, z, 6)) return [x, z];
     }
     return [W * 0.5, W * 0.5];
   }
@@ -2334,14 +2334,29 @@ export class SurfaceMode implements Mode {
       return;
     }
     const rad = ((this.shipObj?.userData.radius as number | undefined) ?? 3) + 2.5;
-    const f = this.player!.forward();
+    const f = this.player!.forward().setY(0);
+    // looking straight up (out of a sinkhole, say) leaves no heading: use the body's yaw
+    if (f.lengthSq() < 1e-4) f.set(-Math.sin(this.player!.yaw), 0, -Math.cos(this.player!.yaw));
+    f.normalize();
     const side = new THREE.Vector3(-f.z, 0, f.x).normalize();
-    // land a little ahead and to the side so it never drops on your head
-    const tx = p.x + f.x * rad + side.x * rad * 0.6,
-      tz = p.z + f.z * rad + side.z * rad * 0.6;
-    const g = this.world!.surfaceY(tx, tz);
-    // the topmost block is the landing spot: under an overhang, a floating isle or in a cave the ship
-    // would set down on top of it, out of reach
+    // land a little ahead and to the side so it never drops on your head. The topmost block is the landing
+    // spot: under an overhang, a floating isle or in a cave the ship would set down on top of it, out of reach,
+    // so try spots all around you (the bottom of a narrow sinkhole has room in some direction)
+    let tx = 0,
+      tz = 0,
+      g = Infinity;
+    for (let i = 0; i < 16 && g > p.y + 3; i++) {
+      const a = (i % 8) * (Math.PI / 4),
+        r = i < 8 ? rad : rad * 0.7;
+      const ca = Math.cos(a),
+        sa = Math.sin(a);
+      // i = 0 is the old spot: ahead and a little to the side
+      const dx = (f.x * ca - side.x * sa) * r + (i === 0 ? side.x * rad * 0.6 : 0),
+        dz = (f.z * ca - side.z * sa) * r + (i === 0 ? side.z * rad * 0.6 : 0);
+      tx = p.x + dx;
+      tz = p.z + dz;
+      g = this.world!.surfaceY(tx, tz);
+    }
     if (g > p.y + 3) {
       audio.play('error');
       this.ctx.hud.toast('No clear sky to land in here. Step out into the open and call again', 'warn');
@@ -2563,7 +2578,7 @@ export class SurfaceMode implements Mode {
       biome ? `BIOME ${biome}` : '',
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
-      this.terrain?.cavernous ? `CAVE NETWORKS${p.pos.y < this.world!.surfaceY(p.pos.x, p.pos.z) - 4 ? '  ·  UNDERGROUND' : '  ·  look for sinkholes'}` : '',
+      this.terrain?.cavernous ? `CAVE NETWORKS${p.pos.y < this.terrain.column(p.pos.x, p.pos.z).height - 4 ? '  ·  UNDERGROUND' : '  ·  look for sinkholes'}` : '',
       this.wardens ? (this.wardens.alerted ? `WARDENS ALERTED  ·  ${this.wardens.count} drones  ·  ${Math.ceil(this.wardens.alert)} s` : `WARDENS ${ACTIVITY_LABEL[this.wardens.activity]}${this.wardens.heat > 0.3 ? `  ·  WATCHING ${'!'.repeat(Math.ceil(this.wardens.heat * 3))}` : ''}`) : '',
     ].filter(Boolean);
     const here = this.inShip ? this.shipPos : p.pos;

@@ -30,8 +30,9 @@ function survey(p: ReturnType<typeof makePlanet>) {
             const b = v[idx(x, y, z)];
             if (b === B.AIR && y < h - 3) air++;
             if (y < h - 2 && (b === B.BULB || b === B.CRYSTAL)) lights++;
+            // a sinkhole is open to the sky: the surface block itself is gone too
             if (top && (b === B.AIR || b === B.BULB)) run++;
-            else if (y < h) top = false;
+            else top = false;
           }
           if (run > 12) open++;
         }

@@ -38,6 +38,7 @@ export function portalSite(p: PlanetParams): PortalSite | null {
     // flat enough for a ring to stand on
     const sl = [gen.column(x + 4, z).height, gen.column(x - 4, z).height, gen.column(x, z + 4).height, gen.column(x, z - 4).height];
     if (Math.max(...sl) - Math.min(...sl) > 4) continue;
+    if (gen.caveShaft(x, z, 5)) continue; // not over a cave shaft
     return { id: `portal:${p.seed}`, x, z, y: c.height };
   }
   return null;
