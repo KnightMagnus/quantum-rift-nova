@@ -30,6 +30,7 @@ type TargetRef = { kind: 'body'; index: number } | { kind: 'station'; index: num
 const PLAYER_BOLT_SPEED = 900;
 const NPC_BOLT_SPEED = 650;
 const DOCK_RANGE = 60;
+const fmtD = (d: number) => (d >= 10000 ? (d / 1000).toFixed(1) + 'k' : Math.round(d).toString()) + 'u';
 const DOCK_SPEED = 30;
 const GM_BLACKHOLE = 6e6;
 const MINE_RANGE = 260;
@@ -75,6 +76,8 @@ export class SpaceMode implements Mode {
   private time = 0; // local clock for timers
   private noGunsShown = false;
   private hailedShown = 0;
+  private distress: { id: number; pirates: number[]; t: number } | null = null;
+  private distressTimer = 120;
   private locTimer = 0;
   private lowShieldWarned = false;
   // mining
@@ -115,6 +118,7 @@ export class SpaceMode implements Mode {
       this.beltShown = -1;
       this.clearNpcs();
       this.pods.clear();
+      this.distress = null;
       this.wanted = false;
     }
     this.rebuildShip();
@@ -381,6 +385,65 @@ export class SpaceMode implements Mode {
     }
   }
 
+  /** Distress calls: a stalled trader under pirate attack. Save it for a reward. */
+  private updateDistress(dt: number, hostilesNear: boolean) {
+    const sys = this.view!.sys;
+    const sp = this.ship.position;
+    const d = this.distress;
+    if (!d) {
+      if (this.phase !== 'fly' || hostilesNear || this.flight.pulsing) return;
+      this.distressTimer -= dt;
+      if (this.distressTimer > 0) return;
+      this.distressTimer = 200 + Math.random() * 250;
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.ship.quaternion);
+      const side = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+      const at = sp.clone().addScaledVector(fwd, 1900 + Math.random() * 400).addScaledVector(side, (Math.random() - 0.5) * 1200);
+      const t = this.addNpc('trader', sys.faction);
+      t.distress = true;
+      t.obj.position.copy(at);
+      t.vel.set(0, 0, 0);
+      t.hullMax = t.hull = t.hull * 3;
+      t.shieldMax = t.shield = t.shield * 2;
+      const pirates: number[] = [];
+      const count = 1 + Math.floor(Math.random() * (1 + sys.danger * 1.5));
+      for (let i = 0; i < count; i++) {
+        const p = this.addNpc('pirate', 3);
+        p.obj.position.copy(at).add(_v.set(Math.random() - 0.5, (Math.random() - 0.5) * 0.4, Math.random() - 0.5).setLength(320));
+        p.obj.lookAt(at);
+        p.target = t.id;
+        pirates.push(p.id);
+      }
+      this.distress = { id: t.id, pirates, t: 0 };
+      audio.play('hail');
+      this.ctx.hud.toast(`DISTRESS CALL · ${t.name.toUpperCase()}: "Pirates! Anyone out there, please!"  · ${fmtD(at.distanceTo(sp))}`, 'warn', 6000);
+      return;
+    }
+    d.t += dt;
+    const trader = this.npcById(d.id);
+    if (!trader) {
+      this.distress = null;
+      this.ctx.hud.toast('DISTRESS SIGNAL LOST', 'warn', 3000);
+      return;
+    }
+    const left = d.pirates.filter((id) => this.npcById(id)).length;
+    if (left === 0) {
+      trader.distress = false;
+      this.distress = null;
+      if (trader.obj.position.distanceTo(sp) < 3500) {
+        const reward = Math.round(250 + sys.danger * 500);
+        this.ctx.state.credits += reward;
+        this.changeRep(sys.faction, 5);
+        audio.play('quest');
+        this.ctx.hud.toast(`${trader.name.toUpperCase()}: "We owe you one, pilot." +${reward} cr, reputation up`, 'good', 5000);
+      }
+      return;
+    }
+    if (d.t > 300) {
+      trader.distress = false;
+      this.distress = null;
+    }
+  }
+
   private npcById(id: number): Npc | undefined {
     return this.npcs.find((n) => n.id === id && !n.dead);
   }
@@ -402,6 +465,12 @@ export class SpaceMode implements Mode {
       const dPlayer = n.obj.position.distanceTo(pp);
 
       if (n.role === 'trader') {
+        if (n.distress) {
+          n.vel.multiplyScalar(Math.max(0, 1 - dt));
+          n.obj.position.addScaledVector(n.vel, dt);
+          n.obj.rotateZ(dt * 0.2);
+          continue;
+        }
         if (n.fleeing > 0) {
           n.fleeing -= dt;
           _v.subVectors(n.obj.position, pp).normalize().multiplyScalar(500).add(n.obj.position);
@@ -885,6 +954,7 @@ export class SpaceMode implements Mode {
       if (this.shield > this.stats.shield * 0.5) this.lowShieldWarned = false;
     }
     this.updateNpcs(dt);
+    this.updateDistress(dt, hostilesNear);
     this.bolts.update(dt, (b, from) => this.boltHit(b, from));
     this.particles.update(dt);
     this.dust.update(sp, speed);
@@ -1200,7 +1270,6 @@ export class SpaceMode implements Mode {
     const sp = this.ship.position;
     const mode = this.flight.mode();
     const modeLabel = st.shipFuel <= 0 ? 'LIMP' : mode === 'pulse' ? 'PULSE' : mode === 'spooling' ? `SPOOL ${Math.round(this.flight.pulseCharge * 100)}%` : mode === 'boost' ? 'BOOST' : 'THRUST';
-    const fmtD = (d: number) => (d >= 10000 ? (d / 1000).toFixed(1) + 'k' : Math.round(d).toString()) + 'u';
     const cap = cargoCapacity(this.stats.cargo);
     for (const t of this.jobs.check(st)) ctx.hud.toast(`JOB READY: ${t.toUpperCase()}. HAND IT IN AT A CANTINA.`, 'good', 4500);
     ctx.hud.setLeft(
@@ -1292,6 +1361,10 @@ export class SpaceMode implements Mode {
       const hostile = n.hostileToPlayer && !n.satisfied;
       const color = hostile ? '#ff4f4f' : n.role === 'police' ? '#5ae8ff' : '#e8d8b0';
       const d = n.obj.position.distanceTo(sp);
+      if (n.distress) {
+        blips.push({ pos: n.obj.position, color: '#ffa040', label: `DISTRESS ${n.name} ${fmtD(d)}`, kind: 'ship', mark: true, selected: this.sameTarget(t, { kind: 'npc', id: n.id }) });
+        continue;
+      }
       blips.push({ pos: n.obj.position, color, label: n.name, kind: 'ship', mark: d < 2500, hostile, selected: this.sameTarget(t, { kind: 'npc', id: n.id }) });
     }
     this.overlay?.draw(this.camera, this.ship, blips, 3000, { lead, warn: v.isBlackHole && sp.length() < sys.starRadius * 12 ? 'GRAVITY WELL' : hostilesNear ? 'HOSTILES' : undefined });
