@@ -44,6 +44,8 @@ export interface GameState {
   flags?: Record<string, boolean>;
   /** Items dropped at your last death on foot, waiting at that spot. */
   grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
+  /** Owns a planet rover (deployed with Y). */
+  rover?: boolean;
   /** Ruin caches already opened, by id. */
   caches?: string[];
   /** Milestone tiers already rewarded, by milestone id. */

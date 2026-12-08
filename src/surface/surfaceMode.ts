@@ -27,6 +27,7 @@ import { StationLife } from '../station/stationLife';
 import { ScanPulse, SCAN_COOLDOWN, pulseRadius } from './scanPulse';
 import { Wrecks, salvageFor, type WreckSite } from './wrecks';
 import { PlanetTraffic, type PadVisitor } from './planetTraffic';
+import { Rover, ROVER_PRICE } from './rover';
 import { offersFor, startMission, missionProgress, canTurnIn, cargoNote, MAX_MISSIONS, MissionTracker } from '../economy/missions';
 import { ITEM, autoFuelCell } from '../core/state';
 import type { SaleShip } from '../ship/forSale';
@@ -91,6 +92,8 @@ export class SurfaceMode implements Mode {
   /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
   private holdLocation = false;
   private lmTimer = 0;
+  private rover: Rover | null = null;
+  private driving = false;
   private jobs = new MissionTracker();
   private graveMesh: THREE.Mesh | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
@@ -350,6 +353,9 @@ export class SurfaceMode implements Mode {
     this.wrecks = null;
     this.traffic?.dispose();
     this.traffic = null;
+    this.rover?.dispose();
+    this.rover = null;
+    this.driving = false;
     this.graveMesh = null;
     this.fauna?.dispose();
     this.fauna = null;
@@ -486,8 +492,14 @@ export class SurfaceMode implements Mode {
       return;
     }
 
-    player.frozen = this.inShip;
-    if (this.inShip) {
+    player.frozen = this.inShip || this.driving;
+    if (this.driving && this.rover) {
+      this.rover.update(dt, this.world!, ctx.hud.panelOpen ? null : ctx.input);
+      player.pos.set(this.rover.pos.x, this.rover.pos.y + 1, this.rover.pos.z);
+      player.vel.set(0, 0, 0);
+      player.update(dt, false);
+      this.rover.updateCamera(this.camera, this.world!);
+    } else if (this.inShip) {
       player.pos.copy(this.shipPos);
       this.flyShip(dt, true); // may land and move the player out
       player.update(dt, false);
@@ -553,6 +565,7 @@ export class SurfaceMode implements Mode {
     this.pulseCd -= dt;
     this.pulse?.update(dt, this.camera.position);
     if (!this.inShip && ctx.input.pressed('KeyQ')) this.firePulse();
+    if (!this.inShip && !ctx.hud.panelOpen && ctx.input.pressed('KeyY')) this.summonRover();
     if (!this.inShip && ctx.input.pressed('KeyV')) {
       player.thirdPerson = !player.thirdPerson;
       try {
@@ -799,6 +812,7 @@ export class SurfaceMode implements Mode {
         (lvl >= SUIT_MAX ? '<p class="good">Fully upgraded.</p>' : `<button id="suit-up" ${cost > ctx.state.credits ? 'disabled' : ''}>UPGRADE TO MARK ${lvl + 2}: ${cost} cr</button>`) +
         `<h3>MINING TOOL</h3><p>Tool mark <b>${tool + 1}</b> of ${TOOL_MAX + 1}. Each mark mines ${Math.round(TOOL_SPEED * 100)}% faster and widens the scanner pulse by 6 m (now ${pulseRadius(tool)} m).</p>` +
         (tool >= TOOL_MAX ? '<p class="good">Fully upgraded.</p>' : `<button id="tool-up" ${toolCost > ctx.state.credits ? 'disabled' : ''}>UPGRADE TOOL TO MARK ${tool + 2}: ${toolCost} cr</button>`) +
+        `<h3>ROVER</h3>${ctx.state.rover ? '<p class="good">You own a rover. Press Y on any planet to deploy it beside you.</p>' : `<p>Six-wheeled ground rover: ${26} m/s, climbs small ledges, no fuel. Deploy it anywhere on a planet with Y.</p><button id="rover-buy" ${ROVER_PRICE > ctx.state.credits ? 'disabled' : ''}>BUY ROVER: ${ROVER_PRICE} cr</button>`}` +
         `<p><button id="suit-fill" ${ctx.state.credits < 30 ? 'disabled' : ''}>RECHARGE SHIELD AND LIFE SUPPORT: 30 cr</button></p>`,
     );
     const up = el.querySelector<HTMLButtonElement>('#suit-up');
@@ -819,6 +833,16 @@ export class SurfaceMode implements Mode {
         suit.tool = tool + 1;
         audio.play('levelup');
         ctx.hud.toast(`MINING TOOL UPGRADED TO MARK ${tool + 2}`, 'good');
+        this.openSuitShop();
+      };
+    const rb = el.querySelector<HTMLButtonElement>('#rover-buy');
+    if (rb)
+      rb.onclick = () => {
+        if (ctx.state.credits < ROVER_PRICE || ctx.state.rover) return;
+        ctx.state.credits -= ROVER_PRICE;
+        ctx.state.rover = true;
+        audio.play('buy');
+        ctx.hud.toast('ROVER BOUGHT. PRESS Y ON A PLANET TO DEPLOY IT.', 'good', 4500);
         this.openSuitShop();
       };
     const fill = el.querySelector<HTMLButtonElement>('#suit-fill');
@@ -1229,7 +1253,10 @@ export class SurfaceMode implements Mode {
         dy = this.shipPos.y - p.pos.y;
       const near = Math.hypot(dx, dz) < 4.5 && Math.abs(dy) < 4;
       const look = p.lookHit;
-      if (near) {
+      if (this.driving && this.rover) {
+        prompt = `[E] Get out  ·  ${Math.round(Math.abs(this.rover.speed))} m/s`;
+        if (E) this.leaveRover();
+      } else if (near) {
         if (this.kind === 'station') {
           prompt = '[E] Board ship and undock';
           if (E) {
@@ -1248,6 +1275,12 @@ export class SurfaceMode implements Mode {
             this.camPos.set(0, 0, 0);
             audio.play('undock');
           }
+        }
+      } else if (this.rover && !ctx.hud.panelOpen && Math.hypot(this.wd(this.rover.pos.x - p.pos.x), this.wd(this.rover.pos.z - p.pos.z)) < 4 && Math.abs(this.rover.pos.y - p.pos.y) < 3) {
+        prompt = '[E] Drive rover';
+        if (E) {
+          this.driving = true;
+          audio.play('accept');
         }
       } else if (this.traffic && !ctx.hud.panelOpen && this.traffic.parkedNear(p.pos)) {
         const v = this.traffic.parkedNear(p.pos)!;
@@ -1311,6 +1344,41 @@ export class SurfaceMode implements Mode {
     audio.play('complete');
     this.ctx.hud.toast(`DISCOVERED ${kind.toUpperCase()}: ${name}  +${value} cr`, 'good', 3500);
     return true;
+  }
+
+  // ---------- rover ----------
+  private summonRover() {
+    const ctx = this.ctx;
+    if (!ctx.state.rover) {
+      ctx.hud.toast('NO ROVER. THE SUIT OUTFITTER AT ANY STATION SELLS ONE.', 'warn', 3500);
+      return;
+    }
+    if (this.kind !== 'body' || this.inShip || this.driving) return;
+    const p = this.player!;
+    const fx = -Math.sin(p.yaw),
+      fz = -Math.cos(p.yaw);
+    const x = p.pos.x + fx * 5,
+      z = p.pos.z + fz * 5;
+    const g = this.world!.surfaceY(x, z);
+    if (g <= 0) return;
+    if (!this.rover) {
+      this.rover = new Rover();
+      this.scene.add(this.rover.group);
+    }
+    this.rover.place(x, g, z, p.yaw + Math.PI);
+    audio.play('arrive');
+    ctx.hud.toast('ROVER DEPLOYED  ·  [E] DRIVE', 'good');
+  }
+
+  private leaveRover() {
+    const r = this.rover!;
+    this.driving = false;
+    const p = this.player!;
+    const sx = Math.cos(r.yaw) * 2.6,
+      sz = -Math.sin(r.yaw) * 2.6;
+    if (!p.dropTo(r.pos.x + sx, r.pos.z + sz, r.pos.y + 4)) p.pos.set(r.pos.x + sx, r.pos.y + 2, r.pos.z + sz);
+    p.vel.set(0, 0, 0);
+    r.speed = 0;
   }
 
   // ---------- ruin caches ----------
@@ -1591,7 +1659,7 @@ export class SurfaceMode implements Mode {
       ['LIFE SUPPORT', s.energy, s.energy < 0.3 ? 'red' : 'amber'],
       ['JETPACK', s.jet, 'amber'],
     ]);
-    ctx.hud.showCross(!this.inShip);
+    ctx.hud.showCross(!this.inShip && !this.driving);
   }
 
   private fx(dt: number) {

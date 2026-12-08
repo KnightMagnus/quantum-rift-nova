@@ -38,6 +38,7 @@ npm run build    # static site in dist/
 - **Compass and markers.** A compass strip above the hotbar shows your ship, your bases, the nearest landmark, the nearest crashed ship and anything you dropped.
 - **Death.** Dying on foot leaves a third of your items (job cargo excepted) at the spot under a red beacon; walk back and press E to pick them up. Dying in space costs your trade cargo and some credits, and a station tows you in.
 - **Cells.** Fuel Cells load themselves when the ship's tank drops below 15% and refill 40% of it. Shield Cells fully recharge the suit when you press R without Lumite.
+- **Rover.** The suit outfitter sells a six-wheeled rover (2,400 cr). Press Y on any planet to deploy it beside you. It does 26 m/s, climbs small ledges, skims across water and needs no fuel.
 - **Mining tool.** The suit outfitter also sells five tool marks; each mines 30% faster and widens the scanner pulse by 6 m.
 - **Save slots.** Three slots on the title screen, each showing its system, credits and play time.
 - **Suit scanner.** Q sends out a pulse that marks the ore deposits within about 28 blocks for half a minute, richest first.
@@ -59,6 +60,7 @@ npm run build    # static site in dist/
 | R | recharge suit with Lumite or a Shield Cell |
 | E | board ship, use terminals and kiosks, inspect a ship for sale |
 | V | first / third person |
+| Y | deploy your rover (E to drive, WASD, E to get out) |
 | P / L | pause menu and settings / journal |
 | F2 / F4 | hide the HUD / graphics quality |
 
