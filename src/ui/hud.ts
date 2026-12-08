@@ -33,6 +33,9 @@ const CSS = `
 #hud .compass i small { display:block; font-size:9px; opacity:.85; margin-top:3px; }
 #hud .compass:after { content:''; position:absolute; left:50%; top:0; bottom:0; width:2px; margin-left:-1px; background:var(--amber-dim); opacity:.6; }
 #hud .warn { color:var(--red); text-shadow:0 0 8px var(--red); }
+/* narrow screens: toasts would cover the info boxes up top, so they stack above the compass instead */
+@media (max-width:1280px) { #hud .toasts { top:auto; bottom:116px; } #hud .toasts > :nth-last-child(n+4) { display:none; } #hud .prompt { top:calc(50% + 22px); } }
+@media (max-width:1040px) { #hud .bars { width:180px; } }
 @keyframes tin { from { transform:scaleY(0); } to { transform:scaleY(1); } }
 #panel { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); max-width:min(920px,94vw); max-height:88vh; overflow:auto;
   font-family:"Lucida Console","Courier New",monospace; color:var(--amber); background:rgba(14,8,3,.94); border:3px solid var(--amber);
