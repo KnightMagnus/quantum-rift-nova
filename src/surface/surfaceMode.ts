@@ -42,6 +42,7 @@ import { EXPEDITIONS, MAX_CREW, crewCost, expeditionReward, type ExpeditionKind 
 import { PortalGate, portalSite, portalKey, portalArrival, WAKE_COST, type KnownPortal } from './portals';
 import { FishingLine, fishLiquid, biteDelay, catchFor, CAST_RANGE } from './fishing';
 import { derelictParams, derelictKey, derelictLayout, derelictLoot, cacheId } from '../station/derelict';
+import { SETTLE_PRICE, MAX_LEVEL, MAX_STORE_HOURS, LEVEL_NAMES, LEVEL_PROJECT, newSettlement, accrued, openRequest, applyChoice, incomePerHour, upgradeCost, projectPlan, type Choice } from './settlement';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -1879,7 +1880,8 @@ export class SurfaceMode implements Mode {
         }
       } else if (look && look.dist < 4 && look.block === B.TERMINAL) {
         const post = this.kind === 'body' ? this.outpostSite() : null;
-        prompt = post ? `[E] ${post.name} trade terminal` : '[E] Trade terminal';
+        prompt = post ? `[E] ${post.name} trade terminal  ·  [O] Overseer's office` : '[E] Trade terminal';
+        if (post && inp.pressed('KeyO')) this.openOffice();
         if (E && (post || this.kind === 'station')) {
           audio.play('open');
           ctx.input.unlock();
@@ -2004,6 +2006,97 @@ export class SurfaceMode implements Mode {
   }
 
   // ---------- planet outposts ----------
+  private outpostLandmark() {
+    if (!this.terrain || !this.planet) return null;
+    const p = this.player!.pos;
+    const near = this.terrain.nearestLandmark(p.x, p.z, 16);
+    return near && near.lm.kind === 'outpost' ? near.lm : null;
+  }
+
+  /** The overseer's office: take charge of an outpost, grow it, settle requests, collect its earnings. */
+  private openOffice() {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const post = this.outpostSite();
+    const lm = this.outpostLandmark();
+    if (!post || !lm) return;
+    ctx.input.unlock();
+    audio.play('open');
+    const s = st.settlements?.[post.key];
+    if (!s) {
+      const can = st.credits >= SETTLE_PRICE;
+      const el = ctx.hud.openPanel(
+        "OVERSEER'S OFFICE",
+        `<p>${esc(post.name)} has no overseer. A dozen settlers, a pad and a trade hut. Take charge and it will grow with your investment, and pay you a share of what it earns.</p>` +
+          `<p><b>${SETTLE_PRICE.toLocaleString()} cr</b> <button id="settle" ${can ? '' : 'disabled'}>TAKE CHARGE</button>${can ? '' : ' <span class="bad">not enough credits</span>'}</p>`,
+      );
+      const b = el.querySelector<HTMLButtonElement>('#settle');
+      if (b)
+        b.onclick = () => {
+          if (st.credits < SETTLE_PRICE) return;
+          st.credits -= SETTLE_PRICE;
+          st.settlements = { ...(st.settlements ?? {}), [post.key]: newSettlement(post.name, st.time) };
+          audio.play('levelup');
+          ctx.hud.toast(`YOU ARE NOW OVERSEER OF ${post.name.toUpperCase()}`, 'good', 5000);
+          ctx.save();
+          this.openOffice();
+        };
+      return;
+    }
+    const money = accrued(s, st.time);
+    const req = openRequest(s, post.key, st.time);
+    const choice = (c: Choice, k: string) => `<button data-pick="${k}" ${st.credits < c.cost ? 'disabled' : ''}>${c.label.toUpperCase()}${c.cost ? ` (${c.cost} cr)` : ''}</button>`;
+    const next = s.level < MAX_LEVEL ? upgradeCost(s.level) : 0;
+    const el = ctx.hud.openPanel(
+      "OVERSEER'S OFFICE",
+      `<p><b>${esc(s.name)}</b> · ${LEVEL_NAMES[s.level]} (level ${s.level}/${MAX_LEVEL}) · ${4 + s.level * 8} settlers</p>` +
+        `<p>Mood <span class="${s.happiness >= 0.5 ? 'good' : 'bad'}">${Math.round(s.happiness * 100)}%</span> · earning <b>${incomePerHour(s)} cr/hour</b> (the strongbox holds ${MAX_STORE_HOURS} hours)</p>` +
+        `<p>Strongbox: <b>${money} cr</b> <button id="collect" ${money > 0 ? '' : 'disabled'}>COLLECT</button></p>` +
+        (req ? `<h3>A SETTLER'S REQUEST</h3><p>"${req.req.text}"</p><p>${choice(req.req.a, 'a')} ${choice(req.req.b, 'b')}</p>` : '<p class="muted">No requests right now. Settlers bring a new one every 15 minutes or so.</p>') +
+        (next ? `<h3>NEXT PROJECT</h3><p>${LEVEL_PROJECT[s.level]}: grows the settlement to a ${LEVEL_NAMES[s.level + 1].toLowerCase()}.</p><p><button id="grow" ${st.credits < next ? 'disabled' : ''}>BUILD (${next.toLocaleString()} cr)</button></p>` : '<p class="good">The settlement is fully grown.</p>'),
+    );
+    const col = el.querySelector<HTMLButtonElement>('#collect');
+    if (col)
+      col.onclick = () => {
+        const m = accrued(s, st.time);
+        st.credits += m;
+        s.since = st.time;
+        audio.play('sell');
+        ctx.hud.toast(`COLLECTED ${m} CR FROM ${s.name.toUpperCase()}`, 'good', 3000);
+        ctx.save();
+        this.openOffice();
+      };
+    el.querySelectorAll<HTMLButtonElement>('[data-pick]').forEach((b) => {
+      b.onclick = () => {
+        if (!req) return;
+        const c = b.dataset.pick === 'a' ? req.req.a : req.req.b;
+        if (st.credits < c.cost) return;
+        // bank earnings at the old rate before the rate changes
+        st.credits += accrued(s, st.time) - c.cost;
+        s.since = st.time;
+        applyChoice(s, c, req.slot);
+        audio.play('accept');
+        ctx.save();
+        this.openOffice();
+      };
+    });
+    const grow = el.querySelector<HTMLButtonElement>('#grow');
+    if (grow)
+      grow.onclick = () => {
+        if (s.level >= MAX_LEVEL || st.credits < upgradeCost(s.level)) return;
+        st.credits -= upgradeCost(s.level);
+        st.credits += accrued(s, st.time);
+        s.since = st.time;
+        s.level++;
+        s.happiness = Math.min(1, s.happiness + 0.05);
+        const w = this.world!;
+        for (const [dx, dy, dz, b] of projectPlan(s.level)) w.setBlock(w.wrapB(lm.x + dx), lm.y + dy, w.wrapB(lm.z + dz), b);
+        audio.play('levelup');
+        ctx.hud.toast(`${s.name.toUpperCase()} IS NOW A ${LEVEL_NAMES[s.level].toUpperCase()}`, 'good', 5000);
+        ctx.save();
+        this.openOffice();
+      };
+  }
   /** Market for the trading outpost the player is standing in. */
   private outpostSite(): MarketSite | null {
     if (!this.terrain || !this.planet) return null;

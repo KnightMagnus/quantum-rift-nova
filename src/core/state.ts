@@ -1,4 +1,5 @@
 import type { CorvetteState } from '../ship/corvette';
+import type { Settlement } from '../surface/settlement';
 import type { KnownPortal } from '../surface/portals';
 import type { Expedition } from '../economy/expeditions';
 import type { ShipBlueprint } from '../ship/types';
@@ -36,6 +37,8 @@ export interface GameState {
   sites?: Record<string, 'salvaged' | 'claimed'>;
   /** woken rift gates, keyed system:body */
   portals?: Record<string, KnownPortal>;
+  /** outposts you run, keyed by the outpost market key */
+  settlements?: Record<string, Settlement>;
   suit: { energy: number; shield: number; jet: number; upgrades: number; /** mining tool marks (faster mining, wider scanner pulse) */ tool?: number };
   reputation: number[]; // per faction, -100..100
   discoveries: Record<string, Discovery>;
