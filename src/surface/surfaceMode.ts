@@ -19,6 +19,10 @@ import { openBuildMenu } from '../ui/buildMenu';
 import { Names } from '../core/names';
 import { isToggleable } from '../core/blocks';
 import { StationLife } from '../station/stationLife';
+import { ScanPulse, SCAN_COOLDOWN } from './scanPulse';
+import { Wrecks, salvageFor, type WreckSite } from './wrecks';
+import { ITEM } from '../core/state';
+import type { SaleShip } from '../ship/forSale';
 import { stationLayout, type Kiosk } from '../station/stationGen';
 import { swapPrice, tradeInValue, specLine } from '../ship/forSale';
 import { cargoCapacity, cargoUsed } from '../economy/goods';
@@ -26,6 +30,7 @@ import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
 const TP_KEY = 'qrnova.thirdPerson';
+const TAU_ = Math.PI * 2;
 
 const KIOSK_LABEL: Record<Kiosk['kind'], string> = { trade: 'Trade goods', ships: 'Ship broker', suit: 'Suit outfitter', shipyard: 'Shipyard (rebuild your ship)', cantina: 'Cantina' };
 export const SUIT_MAX = 5;
@@ -69,6 +74,9 @@ export class SurfaceMode implements Mode {
   /** Debug / screenshots: pin the time of day (0..1, 0.25 = noon, 0.75 = midnight). */
   dayOverride: number | null = null;
   life: StationLife | null = null;
+  private pulse: ScanPulse | null = null;
+  private pulseCd = 0;
+  private wrecks: Wrecks | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
@@ -151,6 +159,13 @@ export class SurfaceMode implements Mode {
     this.player.onHotbarChange = () => (this.hotbarDirty = true);
     this.camera = this.player.camera;
     this.scene.add(this.player.highlight, this.player.ghost, this.player.body.root);
+    this.pulse = new ScanPulse();
+    this.scene.add(this.pulse.group);
+    if (this.planet) {
+      const st = ctx.state;
+      this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
+      this.scene.add(this.wrecks.group);
+    }
     try {
       this.player.thirdPerson = localStorage.getItem(TP_KEY) === '1';
     } catch {
@@ -306,6 +321,10 @@ export class SurfaceMode implements Mode {
     this.life?.dispose();
     this.life = null;
     this.player?.body.dispose();
+    this.pulse?.dispose();
+    this.pulse = null;
+    this.wrecks?.dispose();
+    this.wrecks = null;
     this.fauna?.dispose();
     this.fauna = null;
     this.shipObj?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -450,6 +469,8 @@ export class SurfaceMode implements Mode {
     if (!this.world) return; // an interaction switched modes and tore this world down
     this.fauna?.update(dt, this.inShip ? this.shipPos : player.pos, daylight);
     this.life?.update(dt);
+    const fp = this.inShip ? this.shipPos : player.pos;
+    this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     const bite = this.inShip ? 0 : (this.fauna?.attackDamage?.() ?? 0);
     if (bite > 0) {
       const suit = state.suit;
@@ -462,6 +483,9 @@ export class SurfaceMode implements Mode {
       if (suit.energy <= 0) this.die('MAULED');
     }
     if (!this.inShip && ctx.input.pressed('KeyF')) this.scan();
+    this.pulseCd -= dt;
+    this.pulse?.update(dt, this.camera.position);
+    if (!this.inShip && ctx.input.pressed('KeyQ')) this.firePulse();
     if (!this.inShip && ctx.input.pressed('KeyV')) {
       player.thirdPerson = !player.thirdPerson;
       try {
@@ -1018,6 +1042,10 @@ export class SurfaceMode implements Mode {
             audio.play('undock');
           }
         }
+      } else if (this.wrecks && !ctx.hud.panelOpen && this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)) {
+        const w = this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)!;
+        prompt = `[E] Crashed ${w.offer.cls.toLowerCase()}: ${w.offer.bp.name}`;
+        if (E) this.openWreck(w.site, w.offer);
       } else if (this.life && !ctx.hud.panelOpen && (this.life.kioskAt(p.pos) || this.life.parkedNear(p.pos))) {
         const k = this.life.kioskAt(p.pos);
         if (k) {
@@ -1065,6 +1093,82 @@ export class SurfaceMode implements Mode {
     audio.play('complete');
     this.ctx.hud.toast(`DISCOVERED ${kind.toUpperCase()}: ${name}  +${value} cr`, 'good', 3500);
     return true;
+  }
+
+  // ---------- crashed ships ----------
+  private openWreck(site: WreckSite, offer: SaleShip) {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const loot = salvageFor(site);
+    const repair = Math.round(offer.price * 0.15 / 10) * 10;
+    ctx.input.unlock();
+    const el = ctx.hud.openPanel(
+      'CRASHED SHIP',
+      `<p>A ${offer.cls.toLowerCase()}, the <b>${offer.bp.name}</b>, half buried and still ticking. No pilot in sight.</p><p class="muted">${specLine(offer.bp)}</p>` +
+        `<p><button id="w-salvage">SALVAGE: ${loot.credits} cr${loot.fuelCells ? `, ${loot.fuelCells} fuel cell${loot.fuelCells > 1 ? 's' : ''}` : ''}${loot.warpCells ? ', 1 warp cell' : ''}</button></p>` +
+        `<p><button id="w-claim" ${repair > st.credits ? 'disabled' : ''}>CLAIM AND REPAIR: ${repair} cr</button> <span class="muted">Your ${st.ship.name || 'ship'} is left here for scrap.</span></p>`,
+    );
+    const done = (how: 'salvaged' | 'claimed') => {
+      st.sites = st.sites ?? {};
+      st.sites[site.id] = how;
+      this.wrecks?.remove(site.id);
+      ctx.hud.closePanel();
+      ctx.save();
+    };
+    el.querySelector<HTMLButtonElement>('#w-salvage')!.onclick = () => {
+      st.credits += loot.credits;
+      if (loot.fuelCells) st.inventory[ITEM.FUEL_CELL] = (st.inventory[ITEM.FUEL_CELL] ?? 0) + loot.fuelCells;
+      st.warpCells += loot.warpCells;
+      audio.play('pickup');
+      ctx.hud.toast(`SALVAGED ${loot.credits} cr${loot.fuelCells ? ` + ${loot.fuelCells} FUEL` : ''}${loot.warpCells ? ' + WARP CELL' : ''}`, 'good', 4000);
+      done('salvaged');
+    };
+    const claim = el.querySelector<HTMLButtonElement>('#w-claim')!;
+    claim.onclick = () => {
+      if (st.credits < repair) return;
+      const next = shipStats(offer.bp);
+      if (cargoUsed(st.inventory) > cargoCapacity(next.cargo)) {
+        ctx.hud.toast('TOO MUCH CARGO FOR THAT HOLD. SELL SOME FIRST.', 'warn', 4000);
+        return;
+      }
+      st.credits -= repair;
+      st.ship = offer.bp;
+      st.shipHull = 1;
+      st.shipFuel = next.fuelCap;
+      this.stats = next;
+      if (this.shipObj) {
+        this.shipObj.removeFromParent();
+        disposeShipMesh(this.shipObj);
+      }
+      this.shipObj = buildShipMesh(st.ship, { curved: true });
+      this.scene.add(this.shipObj);
+      // the claimed ship takes the wreck's place, ready to fly
+      this.shipPos.set(site.x, site.y + 1, site.z);
+      this.shipParked = true;
+      this.settleShip();
+      this.placeShipMesh();
+      audio.play('levelup');
+      ctx.hud.toast(`THE ${st.ship.name.toUpperCase()} IS YOURS. PRESS E BESIDE IT TO FLY.`, 'good', 5000);
+      done('claimed');
+    };
+  }
+
+  /** Q: suit scanner pulse marks nearby ore deposits. */
+  private firePulse() {
+    const ctx = this.ctx;
+    if (!this.pulse || !this.world || !this.player) return;
+    if (this.pulseCd > 0) {
+      ctx.hud.toast(`SCANNER RECHARGING (${Math.ceil(this.pulseCd)} s)`, 'warn', 1200);
+      return;
+    }
+    this.pulseCd = SCAN_COOLDOWN;
+    audio.play('scan');
+    const res = this.pulse.fire(this.world, this.player.pos);
+    const parts = Object.entries(res.counts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([n, c]) => `${c} ${n.replace(' Ore', '')}`);
+    ctx.hud.toast(parts.length ? `SCANNER: ${parts.join(' · ')} blocks, ${res.markers} marked` : 'SCANNER: no deposits within 28 m', parts.length ? 'good' : 'info', 4000);
   }
 
   private scan() {
@@ -1122,6 +1226,12 @@ export class SurfaceMode implements Mode {
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
     ].filter(Boolean);
+    const sig = this.wrecks?.nearestSignal(p.pos.x, p.pos.z);
+    if (sig && sig.dist < 600) {
+      const rel = ((((sig.bearing - -p.yaw) % TAU_) + TAU_ * 1.5) % TAU_) - Math.PI;
+      const arrow = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'][((Math.round(rel / (Math.PI / 4)) % 8) + 8) % 8];
+      lines.push(`SIGNAL ${arrow} ${Math.round(sig.dist)} m  (crashed ship)`);
+    }
     if (this.base && !this.inShip) lines.push(`BASE ${this.baseName(this.base).toUpperCase()}${this.pressurised ? '  ·  PRESSURISED' : '  ·  UNSEALED'}`);
     ctx.hud.setLeft(lines.join('\n'));
     const w = this.weather;

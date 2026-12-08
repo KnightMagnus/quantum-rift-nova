@@ -27,6 +27,8 @@ export interface GameState {
   shipFuel: number; // 0..stats.fuelCap
   shipHull: number; // 0..1
   warpCells: number;
+  /** Wreck sites you salvaged or claimed, by site id. */
+  sites?: Record<string, 'salvaged' | 'claimed'>;
   suit: { energy: number; shield: number; jet: number; upgrades: number };
   reputation: number[]; // per faction, -100..100
   discoveries: Record<string, Discovery>;

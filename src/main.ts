@@ -199,6 +199,7 @@ function help() {
       <tr><td>B</td><td>bases (place a Base Computer to claim one)</td></tr>
       <tr><td>W / Space on ladder</td><td>climb (S to go down)</td></tr>
       <tr><td>F</td><td>scan creature, plant or mineral</td></tr>
+      <tr><td>Q</td><td>scanner pulse: mark nearby ore deposits</td></tr>
       <tr><td>R</td><td>recharge suit with Lumite ore</td></tr>
       <tr><td>E</td><td>board ship, use terminal or kiosk, inspect a ship for sale</td></tr>
       <tr><td>V</td><td>first / third person camera</td></tr>
