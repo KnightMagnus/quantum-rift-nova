@@ -143,7 +143,7 @@ export class SpaceMode implements Mode {
       case 'station': {
         if (!this.view.stations[args.station]) break;
         this.view.stationMouth(args.station, _v, _n);
-        this.ship.position.copy(_v).addScaledVector(_n, 45);
+        this.ship.position.copy(_v).addScaledVector(_n, DOCK_RANGE + 25); // outside dock range so a stray E cannot re-dock
         this.faceDir(_n);
         this.flight.setVelocity(_n.clone().multiplyScalar(15));
         audio.play('undock');

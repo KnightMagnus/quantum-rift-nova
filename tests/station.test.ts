@@ -50,6 +50,22 @@ function checkStation(p: StationParams) {
   const hangar = L.rooms.find((r) => r.kind === 'hangar')!;
   expect(get(hangar.x0, Math.floor(L.pad[1]) + 2, Math.floor(L.pad[2]))).toBe(B.AIR);
   expect(L.rooms.some((r) => r.kind === 'playerhab')).toBe(true);
+  // open hangar: visitor pads, kiosks with room to stand, nothing walled in
+  expect(L.visitorPads.length).toBeGreaterThanOrEqual(2);
+  for (const vp of L.visitorPads) {
+    expect(get(Math.floor(vp[0]), Math.floor(vp[1]) - 1, Math.floor(vp[2]))).toBe(B.PAD);
+    expect(vp).not.toEqual(L.pad);
+  }
+  expect(L.kiosks.map((k) => k.kind)).toEqual(expect.arrayContaining(['trade', 'ships', 'suit']));
+  for (const k of L.kiosks)
+    for (const pt of [k.front, k.vendor]) {
+      const [x, y, z] = pt.map(Math.floor);
+      expect(get(x, y, z)).toBe(B.AIR);
+      expect(get(x, y + 1, z)).toBe(B.AIR);
+      expect(isSolid(get(x, y - 1, z))).toBe(true);
+    }
+  // the hangar runs the full length of the station's -x side
+  expect(hangar.z1 - hangar.z0).toBeGreaterThan(60);
   // out of bounds chunks are empty
   expect(new StationGen(p).generate(-1, 0).some((v) => v !== 0)).toBe(false);
 }

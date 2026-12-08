@@ -56,14 +56,36 @@ export interface StationLayout {
   /** Centre of the empty room players may build in. */
   playerHab: [number, number, number];
   rooms: { kind: RoomKind; x0: number; z0: number; x1: number; z1: number; y: number }[];
+  /** Landing pads for visiting ships (the player's pad is not in this list). */
+  visitorPads: [number, number, number][];
+  /** Shop kiosks along the hangar's back wall: where the vendor stands, and the facing of the counter (-x). */
+  kiosks: Kiosk[];
+  /** Points on the hangar concourse that wandering crowds walk between. */
+  walkways: [number, number, number][];
+}
+
+export type KioskKind = 'trade' | 'ships' | 'suit' | 'shipyard' | 'cantina';
+export interface Kiosk {
+  kind: KioskKind;
+  /** Where the vendor stands, behind the counter. */
+  vendor: [number, number, number];
+  /** Where a customer stands, in front of the counter. */
+  front: [number, number, number];
 }
 
 export const STATION_FLOOR = 10; // deck surface block y; you stand at y = 11
 const CELL = 26; // blocks per grid cell
 const MARGIN = 8; // empty space around the station
 const PAD_HALF = 4; // 9x9 landing pad
+/** The hangar is a long open hall down the whole -x side of the station, wider than one cell. */
+const HANGAR_W = 46;
+const EXTRA = HANGAR_W - CELL;
+const PAD_EVERY = 18; // pad spacing along the hangar
+/** World x of a grid column's west edge (columns east of the hangar are pushed out by its extra width). */
+const cellX = (gx: number) => MARGIN + gx * CELL + (gx > 0 ? EXTRA : 0);
+const cellZ = (gz: number) => MARGIN + gz * CELL;
 
-const ROOM_H: Record<RoomKind, number> = { hangar: 18, market: 9, shipyard: 12, corridor: 6, hab: 6, dome: 12, reactor: 12, playerhab: 10 };
+const ROOM_H: Record<RoomKind, number> = { hangar: 22, market: 9, shipyard: 12, corridor: 6, hab: 6, dome: 12, reactor: 12, playerhab: 10 };
 
 const FACTION_TINT: [number, number, number][] = [
   [70, 170, 210], // Helix: cyan
@@ -114,7 +136,7 @@ export function stationParams(info: StationInfo, sys: StarSystem): StationParams
   const r = new Rng(hash32('station-size', info.seed));
   const archetype: StationArchetype = info.archetype ?? 'cluster';
   const grid = archetype === 'wheel' ? 5 : archetype === 'frame' ? r.int(5, 6) : r.int(4, 5);
-  const blocks = grid * CELL + MARGIN * 2;
+  const blocks = grid * CELL + EXTRA + MARGIN * 2;
   return {
     kind: 'station',
     seed: info.seed,
@@ -157,7 +179,7 @@ export function stationScheme(p: StationParams): StationScheme {
 
 function gridOf(p: StationParams): number {
   if (p.grid) return p.grid;
-  return Math.max(2, Math.floor((p.sizeChunks * CHUNK - MARGIN * 2) / CELL));
+  return Math.max(2, Math.floor((p.sizeChunks * CHUNK - MARGIN * 2 - EXTRA) / CELL));
 }
 
 
@@ -193,8 +215,8 @@ function growRandom(r: Rng, grid: number): Growth {
     const [dx, dz] = r.pick(DIRS);
     const nx = fx + dx,
       nz = fz + dz;
-    if (nx < 0 || nz < 0 || nx >= grid || nz >= grid || used.has(cid(nx, nz))) continue;
-    if (from === 0 && dx !== 1) continue; // the hangar only connects inward
+    // column 0 belongs to the hangar hall alone; the hangar only connects inward
+    if (nx <= 0 || nz < 0 || nx >= grid || nz >= grid || used.has(cid(nx, nz))) continue;
     used.set(cid(nx, nz), cells.length);
     links.push([from, cells.length]);
     cells.push([nx, nz]);
@@ -366,12 +388,13 @@ export function stationPlan(p: StationParams): StationPlan {
   const big = arch === 'rock';
   const rooms: Room[] = cells.map(([gx, gz], i) => {
     const kind = kinds[i];
-    const ox = MARGIN + gx * CELL,
-      oz = MARGIN + gz * CELL;
+    const ox = cellX(gx),
+      oz = cellZ(gz);
+    if (kind === 'hangar') return { gx, gz, kind, x0: ox + 1, z0: MARGIN + 1, x1: ox + HANGAR_W - 2, z1: MARGIN + grid * CELL - 2, h: ROOM_H.hangar + (big ? 3 : 0), y: 0 };
     // varied room sizes: habs and corridors shrink or grow per room
     let inset = kind === 'corridor' ? (arch === 'frame' ? 8 : 7) : kind === 'hab' ? r.int(1, 5) : 1;
-    if (big && kind !== 'hangar' && kind !== 'market') inset = Math.max(0, inset - 2);
-    if (kind === 'hangar' || kind === 'market' || kind === 'shipyard') inset = 1;
+    if (big && kind !== 'market') inset = Math.max(0, inset - 2);
+    if (kind === 'market' || kind === 'shipyard') inset = 1;
     let h = ROOM_H[kind];
     if (big) h += kind === 'corridor' ? 2 : 3;
     if (arch === 'spire') h = Math.max(h, 11);
@@ -390,8 +413,9 @@ const roomCz = (rm: Room) => Math.floor((rm.z0 + rm.z1) / 2);
 export function stationLayout(p: StationParams): StationLayout {
   const plan = stationPlan(p);
   const hangar = plan.rooms[plan.hangar];
-  const hz = roomCz(hangar);
-  const px = hangar.x0 + 2 + PAD_HALF + 3; // pad sits near the door, room behind it to walk
+  // the hangar's corridor into the station leaves from the middle of its own grid cell
+  const hz = cellZ(hangar.gz) + Math.floor(CELL / 2);
+  const padX = hangar.x0 + 3 + PAD_HALF + 4; // pad row near the open side, room to walk behind
   const terminals: [number, number, number][] = [];
   const shipyards: [number, number, number][] = [];
   for (const rm of plan.rooms) {
@@ -401,18 +425,49 @@ export function stationLayout(p: StationParams): StationLayout {
     }
     if (rm.kind === 'shipyard') shipyards.push([rm.x0 + 3, F + 1 + rm.y, rm.z0 + 2]);
   }
-  // hangar terminals: one trade, one shipyard console against the back wall
-  terminals.push([hangar.x1 - 1, F + 1, hz - 3]);
-  shipyards.push([hangar.x1 - 1, F + 1, hz + 3]);
+  // pads every PAD_EVERY blocks down the hall; the one level with the corridor is the player's
+  const pads: [number, number, number][] = [];
+  const first = hangar.z0 + 3 + PAD_HALF;
+  for (let z = first; z <= hangar.z1 - 3 - PAD_HALF; z += PAD_EVERY) pads.push([padX + 0.5, F + 1, z + 0.5]);
+  let mine = 0;
+  for (let i = 1; i < pads.length; i++) if (Math.abs(pads[i][2] - hz) < Math.abs(pads[mine][2] - hz)) mine = i;
+  const pad = pads[mine];
+  const visitorPads = pads.filter((_, i) => i !== mine);
+  // kiosks along the back wall, skipping the corridor doorway
+  const kinds: KioskKind[] = ['trade', 'ships', 'suit', 'shipyard', 'cantina'];
+  const kiosks: Kiosk[] = [];
+  const kx = hangar.x1 - 4; // counter line
+  const slots: number[] = [];
+  for (let z = hangar.z0 + 4; z <= hangar.z1 - 4; z += 7) if (Math.abs(z - hz) > 6) slots.push(z);
+  // fill the slots nearest the corridor first so the shops sit by the player's pad
+  slots.sort((a, b) => Math.abs(a - hz) - Math.abs(b - hz));
+  for (let i = 0; i < Math.min(kinds.length, slots.length); i++) {
+    const z = slots[i];
+    kiosks.push({ kind: kinds[i], vendor: [kx + 2 + 0.5, F + 1, z + 0.5], front: [kx - 1 + 0.5, F + 1, z + 0.5] });
+  }
+  // the classic consoles live inside their kiosks' counters
+  const tk = kiosks.find((k) => k.kind === 'trade');
+  const sk = kiosks.find((k) => k.kind === 'shipyard');
+  terminals.push(tk ? [kx, F + 1, Math.floor(tk.vendor[2]) + 1] : [hangar.x1 - 1, F + 1, hz - 3]);
+  shipyards.push(sk ? [kx, F + 1, Math.floor(sk.vendor[2]) + 1] : [hangar.x1 - 1, F + 1, hz + 3]);
+  const walkways: [number, number, number][] = [];
+  const cx = hangar.x0 + Math.floor((hangar.x1 - hangar.x0) * 0.62);
+  for (let z = hangar.z0 + 4; z <= hangar.z1 - 4; z += 9) {
+    walkways.push([cx + 0.5, F + 1, z + 0.5]);
+    walkways.push([kx - 4 + 0.5, F + 1, z + 0.5]);
+  }
   const ph = plan.rooms.find((r) => r.kind === 'playerhab') ?? plan.rooms[plan.rooms.length - 1];
   return {
-    spawn: [hangar.x1 - 3 + 0.5, F + 1, hz + 0.5],
-    pad: [px + 0.5, F + 1, hz + 0.5],
+    spawn: [hangar.x1 - 8 + 0.5, F + 1, hz + 0.5],
+    pad,
     padFacing: -Math.PI / 2, // nose toward -x, out of the door
     terminals,
     shipyards,
     playerHab: [roomCx(ph) + 0.5, F + 1 + ph.y, roomCz(ph) + 0.5],
     rooms: plan.rooms.map(({ kind, x0, z0, x1, z1, y }) => ({ kind, x0, z0, x1, z1, y })),
+    visitorPads,
+    kiosks,
+    walkways,
   };
 }
 
@@ -505,7 +560,7 @@ export class StationGen {
       const fl = F + Math.max(a.y, b.y);
       const horiz = a.gz === b.gz; // joined along x
       const [L, R] = horiz ? (a.gx < b.gx ? [a, b] : [b, a]) : a.gz < b.gz ? [a, b] : [b, a];
-      const c = horiz ? MARGIN + L.gz * CELL + Math.floor(CELL / 2) : MARGIN + L.gx * CELL + Math.floor(CELL / 2);
+      const c = horiz ? cellZ(L.gz) + Math.floor(CELL / 2) : cellX(L.gx) + Math.floor(CELL / 2);
       const s0 = horiz ? L.x1 : L.z1,
         s1 = horiz ? R.x0 : R.z0;
       // (u = along the corridor, w = across) -> world
@@ -539,42 +594,63 @@ export class StationGen {
       const top = F + rm.h + 1;
       switch (rm.kind) {
         case 'hangar': {
-          // big door to space on the -x wall, framed in trim
+          // the whole -x wall is an open mouth to space, framed in trim with a lit lip
           for (let z = rm.z0 + 2; z <= rm.z1 - 2; z++) for (let y = F + 1; y < top - 2; y++) set(rm.x0, y, z, B.AIR);
           for (let z = rm.z0 + 1; z <= rm.z1 - 1; z++) set(rm.x0, top - 2, z, B.TRIM);
-          for (let y = F + 1; y < top - 1; y++) {
-            set(rm.x0, y, rm.z0 + 1, B.TRIM);
-            set(rm.x0, y, rm.z1 - 1, B.TRIM);
-          }
-          // a lip of deck outside the door, lit at the edge
+          for (let z = rm.z0 + 1; z <= rm.z1 - 1; z += 9) for (let y = F + 1; y < top - 1; y++) set(rm.x0, y, z, y % 4 === 0 ? B.LAMP : B.TRIM);
           for (let z = rm.z0 + 1; z <= rm.z1 - 1; z++) {
             set(rm.x0 - 1, F, z, B.FLOOR);
             set(rm.x0 - 2, F, z, z % 2 ? B.LAMP : B.TRIM);
             set(rm.x0 - 1, F - 1, z, B.HULL);
             set(rm.x0 - 2, F - 1, z, B.HULL);
           }
-          // landing pad with a trim ring
-          const [px, , pz] = layout.pad.map(Math.floor) as [number, number, number];
-          for (let dz = -PAD_HALF - 1; dz <= PAD_HALF + 1; dz++)
-            for (let dx = -PAD_HALF - 1; dx <= PAD_HALF + 1; dx++) {
-              const ring = Math.abs(dx) === PAD_HALF + 1 || Math.abs(dz) === PAD_HALF + 1;
-              set(px + dx, F, pz + dz, ring ? B.TRIM : B.PAD);
+          // landing pads with trim rings and corner lamp posts
+          for (const pp of [layout.pad, ...layout.visitorPads]) {
+            const px = Math.floor(pp[0]),
+              pz = Math.floor(pp[2]);
+            for (let dz = -PAD_HALF - 1; dz <= PAD_HALF + 1; dz++)
+              for (let dx = -PAD_HALF - 1; dx <= PAD_HALF + 1; dx++) {
+                const ring = Math.abs(dx) === PAD_HALF + 1 || Math.abs(dz) === PAD_HALF + 1;
+                set(px + dx, F, pz + dz, ring ? B.TRIM : (dx === 0) !== (dz === 0) && pp !== layout.pad ? S.floorAlt : B.PAD);
+              }
+            for (const [sx, sz] of [
+              [-1, -1],
+              [1, -1],
+              [-1, 1],
+              [1, 1],
+            ]) {
+              const lx = px + sx * (PAD_HALF + 2),
+                lz = pz + sz * (PAD_HALF + 2);
+              set(lx, F + 1, lz, B.TRIM);
+              set(lx, F + 2, lz, B.LAMP);
             }
-          // lamp pillars at the pad corners
-          for (const [sx, sz] of [
-            [-1, -1],
-            [1, -1],
-            [-1, 1],
-            [1, 1],
-          ]) {
-            const lx = px + sx * (PAD_HALF + 3),
-              lz = pz + sz * (PAD_HALF + 3);
-            set(lx, F + 1, lz, B.TRIM);
-            set(lx, F + 2, lz, B.LAMP);
           }
-          // stacked cargo crates along the back corners
-          for (let k = 0; k < 6; k++) {
-            const bx = rm.x1 - 2 - r.int(0, 3),
+          // a hazard line splits the landing strip from the concourse; pillars hold up the roof
+          const lineX = Math.floor(layout.pad[0]) + PAD_HALF + 4;
+          for (let z = rm.z0 + 1; z <= rm.z1 - 1; z++) set(lineX, F, z, z % 2 ? B.TRIM : S.floorAlt);
+          for (let z = rm.z0 + 5; z <= rm.z1 - 5; z += 12) {
+            for (let y = F + 1; y < top; y++) set(lineX + 1, y, z, y === F + 4 || y === top - 3 ? B.LAMP : S.trim === B.TRIM ? B.HULL : S.trim);
+          }
+          // overhead gantry beams across the hall
+          for (let z = rm.z0 + 5; z <= rm.z1 - 5; z += 12) for (let x = rm.x0 + 1; x < rm.x1; x++) set(x, top - 1, z, B.TRIM);
+          // kiosks: counter, awning, sign light, a back wall panel in the faction colour
+          for (const k of layout.kiosks) {
+            const vx = Math.floor(k.vendor[0]),
+              vz = Math.floor(k.vendor[2]);
+            const cxk = vx - 2;
+            for (let dz = -2; dz <= 2; dz++) {
+              set(cxk, F + 1, vz + dz, Math.abs(dz) === 2 ? S.trim : B.PANEL);
+              for (let x = cxk; x <= rm.x1 - 1; x++) set(x, F + 5, vz + dz, Math.abs(dz) === 2 ? B.TRIM : B.HULL);
+              set(cxk - 1, F + 5, vz + dz, B.TRIM);
+              for (let y = F + 1; y <= F + 4; y++) if (Math.abs(dz) === 2) set(cxk + 1, y, vz + dz, B.HULL);
+            }
+            for (let dz = -1; dz <= 1; dz++) for (let y = F + 2; y <= F + 4; y++) set(rm.x1, y, vz + dz, k.kind === 'cantina' ? B.TOP2 : k.kind === 'ships' ? B.TOP0 : B.TOP1);
+            set(cxk - 1, F + 4, vz, B.LAMP);
+            set(cxk + 2, F + 4, vz, B.LAMP);
+          }
+          // cargo crates in the corners of the landing strip
+          for (let k = 0; k < 10; k++) {
+            const bx = rm.x0 + 2 + r.int(0, 3),
               bz = r.chance(0.5) ? rm.z0 + 1 + r.int(0, 2) : rm.z1 - 1 - r.int(0, 2);
             const hh = r.int(1, 3);
             for (let y = F + 1; y <= F + hh; y++) set(bx, y, bz, y === F + hh ? B.TRIM : B.HULL);
@@ -718,7 +794,7 @@ export class StationGen {
       const fl = Math.max(a.y, b.y);
       const horiz = a.gz === b.gz;
       const [L, R] = horiz ? (a.gx < b.gx ? [a, b] : [b, a]) : a.gz < b.gz ? [a, b] : [b, a];
-      const c = horiz ? MARGIN + L.gz * CELL + Math.floor(CELL / 2) : MARGIN + L.gx * CELL + Math.floor(CELL / 2);
+      const c = horiz ? cellZ(L.gz) + Math.floor(CELL / 2) : cellX(L.gx) + Math.floor(CELL / 2);
       const put = (u: number, y: number, w: number, blk: number) => (horiz ? set(u, y, w, blk) : set(w, y, u, blk));
       // side: room, wall coordinate, direction pointing into the room
       for (const [rm, wallU, dir] of [
@@ -743,7 +819,7 @@ export class StationGen {
     for (const t of layout.terminals) set(t[0], t[1], t[2], B.TERMINAL);
     for (const s of layout.shipyards) set(s[0], s[1], s[2], B.SHIPYARD);
     // clear headroom above the spawn and pad (crates must not land there)
-    for (const pt of [layout.spawn, layout.pad]) for (let y = F + 1; y <= F + 3; y++) set(Math.floor(pt[0]), y, Math.floor(pt[2]), B.AIR);
+    for (const pt of [layout.spawn, layout.pad, ...layout.kiosks.map((k) => k.front), ...layout.kiosks.map((k) => k.vendor)]) for (let y = F + 1; y <= F + 3; y++) set(Math.floor(pt[0]), y, Math.floor(pt[2]), B.AIR);
     if (arch === 'rock') this.rockify(vox, W);
     return vox;
   }

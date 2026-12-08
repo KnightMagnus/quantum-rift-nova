@@ -18,6 +18,34 @@ import { findBases, baseAt, sealedRoom, toggleDoor, blockLabel, BASE_RADIUS, typ
 import { openBuildMenu } from '../ui/buildMenu';
 import { Names } from '../core/names';
 import { isToggleable } from '../core/blocks';
+import { StationLife } from '../station/stationLife';
+import { stationLayout, type Kiosk } from '../station/stationGen';
+import { swapPrice, tradeInValue, specLine } from '../ship/forSale';
+import { cargoCapacity, cargoUsed } from '../economy/goods';
+import { disposeShipMesh } from '../ship/shipMesh';
+
+const _moon = new THREE.Color(0.45, 0.55, 1.0);
+const TP_KEY = 'qrnova.thirdPerson';
+
+const KIOSK_LABEL: Record<Kiosk['kind'], string> = { trade: 'Trade goods', ships: 'Ship broker', suit: 'Suit outfitter', shipyard: 'Shipyard (rebuild your ship)', cantina: 'Cantina' };
+export const SUIT_MAX = 5;
+export const SUIT_RESIST = 0.12; // hazard damage cut per mark
+export const SUIT_JET = 0.1; // jetpack drain cut per mark
+export const suitUpgradeCost = (lvl: number) => Math.round(400 * Math.pow(lvl + 1, 1.6) / 10) * 10;
+
+function cantinaTips(system: string, bodies: string[], faction: string): string[] {
+  const b = (i: number) => bodies[i % Math.max(1, bodies.length)] ?? 'the inner worlds';
+  return [
+    `Glowing crystal on ${b(1)} sells well anywhere with a research lab.`,
+    `Storms on ${b(2)} will strip a cheap suit in minutes. Get it upgraded first.`,
+    `${faction} patrols leave you alone if you buy the right people a drink.`,
+    `Somebody parked a racer on pad three last week and sold it for a fortune.`,
+    `Warp cells are cheaper at research stations. Stock up before you leave ${system}.`,
+    `Caves on ${b(0)} go deep. Bring lights, and mark your way back with blocks.`,
+    `Fly slow near the hangar mouth or traffic control gets twitchy.`,
+    `A Base Computer claims the land around it. Build one before you build anything big.`,
+  ];
+}
 
 // On-foot + low-altitude flight mode for planets and station interiors.
 
@@ -38,6 +66,9 @@ export class SurfaceMode implements Mode {
   private weather: Weather | null = null;
   private fauna: FaunaLike | null = null;
   private terrain: TerrainGen | null = null;
+  /** Debug / screenshots: pin the time of day (0..1, 0.25 = noon, 0.75 = midnight). */
+  dayOverride: number | null = null;
+  life: StationLife | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
@@ -108,7 +139,8 @@ export class SurfaceMode implements Mode {
       this.stationP = stationParamsFor(info, sys);
       this.planet = null;
       this.terrain = null;
-      key = worldKeys.station(ctx.state.galaxySeed, sys.id, args.station);
+      // ':h2' = open-hangar layout; edits made in the old layout would land in the wrong rooms
+      key = worldKeys.station(ctx.state.galaxySeed, sys.id, args.station) + ':h2';
       this.world = new VoxelWorld(this.stationP, key, ctx.edits, 5);
       worldUniforms.uCurve.value = 0;
     }
@@ -118,7 +150,12 @@ export class SurfaceMode implements Mode {
     this.player.gravity = this.planet ? this.planet.gravity : (this.stationP?.gravity ?? 22);
     this.player.onHotbarChange = () => (this.hotbarDirty = true);
     this.camera = this.player.camera;
-    this.scene.add(this.player.highlight, this.player.ghost);
+    this.scene.add(this.player.highlight, this.player.ghost, this.player.body.root);
+    try {
+      this.player.thirdPerson = localStorage.getItem(TP_KEY) === '1';
+    } catch {
+      /* private mode */
+    }
     this.basesDirty = true;
     this.base = null;
     this.pressurised = false;
@@ -156,8 +193,15 @@ export class SurfaceMode implements Mode {
         others.push({ color: b.params.palette.tops[0], size, dir: d, ring: b.kind === 'ringworld' });
       }
     }
-    this.sky = new Sky(pal, this.planet ? this.planet.seed : this.stationP!.seed, others, sys.starColor === '#1a0a24' ? '#b070ff' : sys.starColor);
+    let cover = 0;
+    if (this.planet && this.planet.special !== 'ringworld') {
+      const bs = this.planet.biomes;
+      const wet = bs.reduce((a, b) => a + b.wet, 0) / Math.max(1, bs.length);
+      cover = Math.min(0.85, 0.12 + wet * 0.6 + (this.planet.liquid === 'water' ? 0.12 : 0));
+    }
+    this.sky = new Sky(pal, this.planet ? this.planet.seed : this.stationP!.seed, others, sys.starColor === '#1a0a24' ? '#b070ff' : sys.starColor, cover);
     this.scene.add(this.sky.group);
+    if (this.sky.cloudLayer) this.scene.add(this.sky.cloudLayer);
     if (this.planet) {
       this.weather = new Weather(this.planet);
       this.scene.add(this.weather.group);
@@ -220,6 +264,8 @@ export class SurfaceMode implements Mode {
       this.shipParked = true;
       this.shipYaw = layout.padFacing ?? 0;
       if (args.arrival === 'dock') audio.play('dock');
+      this.life = new StationLife(stationLayout(this.stationP!), this.stationP!.seed, this.stationP!.faction ?? 0);
+      this.scene.add(this.life.group);
     }
     this.player.pos.x = this.player.pos.x || this.spawnX;
     this.player.pos.z = this.player.pos.z || this.spawnZ;
@@ -257,6 +303,9 @@ export class SurfaceMode implements Mode {
 
   exit() {
     this.saveLocation();
+    this.life?.dispose();
+    this.life = null;
+    this.player?.body.dispose();
     this.fauna?.dispose();
     this.fauna = null;
     this.shipObj?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -270,6 +319,7 @@ export class SurfaceMode implements Mode {
     this.ctx.hud.hotbarEl.innerHTML = '';
     this.ctx.fx.glitch = 0;
     worldUniforms.uDaylight.value = 1;
+    worldUniforms.uHasSun.value = 1;
   }
 
   onEscape(): boolean {
@@ -295,6 +345,7 @@ export class SurfaceMode implements Mode {
     if (this.planet) {
       dayPhase = (state.time / this.planet.dayLength + hashFloat('dayoff', this.planet.seed)) % 1;
     } else dayPhase = 0.75; // stations: starry outside
+    if (this.dayOverride !== null) dayPhase = this.dayOverride;
     const focus = this.inShip ? this.shipPos : player.pos;
     world.update(focus.x, focus.z);
 
@@ -313,8 +364,12 @@ export class SurfaceMode implements Mode {
     if (!this.planet) fogC.setRGB(0.05, 0.05, 0.09);
     worldUniforms.uFogColor.value.copy(fogC);
     worldUniforms.uTime.value = state.time;
-    this.hemi.intensity = 0.35 + daylight * 0.9;
-    this.sun.intensity = daylight * 1.3;
+    worldUniforms.uSunDir.value.copy(this.sky!.sunDir);
+    worldUniforms.uHasSun.value = this.planet ? 1 : 0;
+    // props, ships and creatures: dim blue moonlight at night instead of a flat grey
+    this.hemi.intensity = this.planet ? 0.12 + daylight * 1.1 : 1.7;
+    this.hemi.color.setRGB(1, 1, 1).lerp(_moon, 1 - daylight);
+    this.sun.intensity = this.planet ? daylight * 1.3 : 0.4;
     this.sun.position.copy(this.sky!.sunDir).multiplyScalar(100).add(this.camera.position);
     this.sun.target.position.copy(this.camera.position);
 
@@ -333,7 +388,12 @@ export class SurfaceMode implements Mode {
       if (ready || this.loadTimer > 20) {
         if (!this.inShip) {
           const keep = player.pos.y > 1 && (this.kind === 'station' || this.arrival === 'load') && !world.solidAt(player.pos.x, player.pos.y + 0.5, player.pos.z);
-          if (!keep) player.dropTo(x, z, this.kind === 'station' ? player.pos.y + 2 : 120);
+          if (!keep && this.kind === 'station') {
+            // saved spot is inside a wall (older layout): start at the hangar spawn instead
+            const sp = stationLayoutFor(this.stationP!).spawn;
+            player.pos.set(sp[0], sp[1], sp[2]);
+            player.vel.set(0, 0, 0);
+          } else if (!keep) player.dropTo(x, z, 120);
         }
         if (this.shipParked) this.settleShip();
         player.frozen = false;
@@ -386,7 +446,9 @@ export class SurfaceMode implements Mode {
     }
     this.placeShipMesh();
     this.interactions();
+    if (!this.world) return; // an interaction switched modes and tore this world down
     this.fauna?.update(dt, this.inShip ? this.shipPos : player.pos, daylight);
+    this.life?.update(dt);
     const bite = this.inShip ? 0 : (this.fauna?.attackDamage?.() ?? 0);
     if (bite > 0) {
       const suit = state.suit;
@@ -399,6 +461,14 @@ export class SurfaceMode implements Mode {
       if (suit.energy <= 0) this.die('MAULED');
     }
     if (!this.inShip && ctx.input.pressed('KeyF')) this.scan();
+    if (!this.inShip && ctx.input.pressed('KeyV')) {
+      player.thirdPerson = !player.thirdPerson;
+      try {
+        localStorage.setItem(TP_KEY, player.thirdPerson ? '1' : '0');
+      } catch {
+        /* private mode */
+      }
+    }
     if (!this.inShip && (ctx.input.pressed('Tab') || ctx.input.pressed('KeyC'))) {
       if (ctx.hud.panelOpen) ctx.hud.closePanel();
       else this.openBuild();
@@ -458,7 +528,7 @@ export class SurfaceMode implements Mode {
     const lvl = this.hazard.level;
     const drowning = player.headInLiquid;
     if (lvl > 0.05 || drowning) {
-      const dmg = lvl * 0.025 + (drowning ? 0.05 : 0);
+      const dmg = lvl * 0.025 * (1 - SUIT_RESIST * (suit.upgrades ?? 0)) + (drowning ? 0.05 : 0);
       if (suit.shield > 0 && !drowning) suit.shield = Math.max(0, suit.shield - dmg * dt);
       else suit.energy = Math.max(0, suit.energy - dmg * 0.8 * dt);
       if (suit.shield < 0.25 && ctx.state.time - this.lastLowShield > 12) {
@@ -497,7 +567,7 @@ export class SurfaceMode implements Mode {
       this.basesDirty = false;
     }
     this.base = baseAt(this.bases, p.pos.x, p.pos.z, w.wraps ? w.W : 0);
-    p.jetDrain = this.base ? 0.3 : 1;
+    p.jetDrain = (this.base ? 0.3 : 1) * (1 - SUIT_JET * (this.ctx.state.suit.upgrades ?? 0));
     this.sealTimer -= dt;
     if (!this.base) this.pressurised = false;
     else if (this.sealTimer <= 0) {
@@ -513,6 +583,156 @@ export class SurfaceMode implements Mode {
 
   baseName(b: BaseInfo): string {
     return this.ctx.state.baseNames?.[b.id] ?? 'Unnamed Base';
+  }
+
+  // ---------- station kiosks ----------
+  private useKiosk(k: Kiosk) {
+    const ctx = this.ctx;
+    audio.play('open');
+    ctx.input.unlock();
+    switch (k.kind) {
+      case 'trade':
+        ctx.openTrade(this.index);
+        break;
+      case 'shipyard':
+        ctx.switchMode({ mode: 'shipyard', station: this.index });
+        break;
+      case 'ships':
+        this.openShipBroker();
+        break;
+      case 'suit':
+        this.openSuitShop();
+        break;
+      case 'cantina':
+        this.openCantina();
+        break;
+    }
+  }
+
+  private openShipBroker() {
+    const ctx = this.ctx;
+    const list = this.life?.parked() ?? [];
+    const rows = list
+      .map((v, i) => {
+        const net = swapPrice(ctx.state.ship, v.offer!);
+        return `<tr><td>${v.offer!.bp.name}<div class="muted">${v.offer!.cls} · ${specLine(v.offer!.bp)}</div></td><td>${v.offer!.price} cr</td><td class="${net > ctx.state.credits ? 'bad' : 'good'}">${net >= 0 ? net : '+' + -net} cr</td><td><button data-buy="${i}" ${net > ctx.state.credits ? 'disabled' : ''}>BUY</button></td></tr>`;
+      })
+      .join('');
+    const el = ctx.hud.openPanel(
+      'SHIP BROKER',
+      `<p class="muted">Every ship parked on a pad is for sale while it sits here. Your ${ctx.state.ship.name || 'ship'} goes in part exchange for <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>. Credits: ${ctx.state.credits}.</p>` +
+        (rows ? `<table><tr><th>Ship</th><th>Price</th><th>You pay</th><th></th></tr>${rows}</table>` : '<p>No ships on the pads right now. Traffic comes and goes; check back soon.</p>'),
+    );
+    el.querySelectorAll<HTMLButtonElement>('button[data-buy]').forEach((b) => (b.onclick = () => this.buyShip(list[Number(b.dataset.buy)])));
+  }
+
+  private openShipOffer(v: NonNullable<ReturnType<StationLife['parkedNear']>>) {
+    const ctx = this.ctx;
+    const o = v.offer!;
+    const net = swapPrice(ctx.state.ship, o);
+    ctx.input.unlock();
+    const el = ctx.hud.openPanel(
+      o.bp.name.toUpperCase(),
+      `<p>${o.cls} for sale · asking <b>${o.price} cr</b></p><p class="muted">${specLine(o.bp)}</p>` +
+        `<p>Trade-in for your ${ctx.state.ship.name || 'ship'}: <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>. You pay <b class="${net > ctx.state.credits ? 'bad' : 'good'}">${net >= 0 ? net + ' cr' : 'nothing, and get ' + -net + ' cr back'}</b>.</p>` +
+        `<button id="buy-ship" ${net > ctx.state.credits ? 'disabled' : ''}>BUY AND SWAP</button>`,
+    );
+    const b = el.querySelector<HTMLButtonElement>('#buy-ship');
+    if (b) b.onclick = () => this.buyShip(v);
+  }
+
+  private buyShip(v: NonNullable<ReturnType<StationLife['parkedNear']>>) {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    if (!v.offer || v.phase !== 'parked') {
+      ctx.hud.toast('THAT SHIP HAS ALREADY LEFT', 'warn');
+      ctx.hud.closePanel();
+      return;
+    }
+    const net = swapPrice(st.ship, v.offer);
+    if (net > st.credits) {
+      ctx.hud.toast('NOT ENOUGH CREDITS', 'warn');
+      return;
+    }
+    const nextStats = shipStats(v.offer.bp);
+    if (cargoUsed(st.inventory) > cargoCapacity(nextStats.cargo)) {
+      ctx.hud.toast('TOO MUCH CARGO FOR THAT HOLD. SELL SOME FIRST.', 'warn', 4000);
+      return;
+    }
+    st.credits -= net;
+    st.ship = v.offer.bp;
+    st.shipHull = 1;
+    st.shipFuel = nextStats.fuelCap;
+    this.stats = nextStats;
+    // swap the mesh on our pad
+    if (this.shipObj) {
+      this.shipObj.removeFromParent();
+      disposeShipMesh(this.shipObj);
+    }
+    this.shipObj = buildShipMesh(st.ship, { curved: false });
+    this.scene.add(this.shipObj);
+    this.placeShipMesh();
+    this.life?.sold(v);
+    audio.play('buy');
+    ctx.hud.closePanel();
+    ctx.hud.toast(`BOUGHT THE ${st.ship.name.toUpperCase()}. SHE IS WAITING ON YOUR PAD.`, 'good', 5000);
+    ctx.save();
+  }
+
+  private openSuitShop() {
+    const ctx = this.ctx;
+    const suit = ctx.state.suit;
+    const lvl = suit.upgrades ?? 0;
+    const cost = suitUpgradeCost(lvl);
+    const el = ctx.hud.openPanel(
+      'SUIT OUTFITTER',
+      `<p>Exosuit mark <b>${lvl + 1}</b> of ${SUIT_MAX + 1}. Each mark hardens the shell against hazards (−${Math.round(SUIT_RESIST * 100)}% damage) and makes the jetpack ${Math.round(SUIT_JET * 100)}% thriftier.</p>` +
+        (lvl >= SUIT_MAX ? '<p class="good">Fully upgraded.</p>' : `<button id="suit-up" ${cost > ctx.state.credits ? 'disabled' : ''}>UPGRADE TO MARK ${lvl + 2}: ${cost} cr</button>`) +
+        `<p><button id="suit-fill" ${ctx.state.credits < 30 ? 'disabled' : ''}>RECHARGE SHIELD AND LIFE SUPPORT: 30 cr</button></p>`,
+    );
+    const up = el.querySelector<HTMLButtonElement>('#suit-up');
+    if (up)
+      up.onclick = () => {
+        if (ctx.state.credits < cost) return;
+        ctx.state.credits -= cost;
+        suit.upgrades = lvl + 1;
+        audio.play('levelup');
+        ctx.hud.toast(`SUIT UPGRADED TO MARK ${lvl + 2}`, 'good');
+        this.openSuitShop();
+      };
+    const fill = el.querySelector<HTMLButtonElement>('#suit-fill');
+    if (fill)
+      fill.onclick = () => {
+        if (ctx.state.credits < 30) return;
+        ctx.state.credits -= 30;
+        suit.energy = suit.shield = suit.jet = 1;
+        audio.play('buy');
+        this.openSuitShop();
+      };
+  }
+
+  private openCantina() {
+    const ctx = this.ctx;
+    const sys = ctx.system();
+    const fac = FACTIONS[sys.faction];
+    const tips = cantinaTips(sys.name, sys.bodies.map((b) => b.name), fac?.name ?? 'the locals');
+    const tip = tips[Math.floor(ctx.state.time / 30) % tips.length];
+    const el = ctx.hud.openPanel(
+      'CANTINA',
+      `<p class="muted">Low light, loud music, somebody's drone serving drinks.</p><p>"${tip}"</p>` +
+        `<button id="round" ${ctx.state.credits < 25 ? 'disabled' : ''}>BUY A ROUND (25 cr): +REPUTATION WITH ${(fac?.name ?? 'LOCALS').toUpperCase()}</button>`,
+    );
+    const b = el.querySelector<HTMLButtonElement>('#round');
+    if (b)
+      b.onclick = () => {
+        if (ctx.state.credits < 25) return;
+        ctx.state.credits -= 25;
+        const rep = ctx.state.reputation;
+        rep[sys.faction] = Math.min(100, (rep[sys.faction] ?? 0) + 2);
+        audio.play('accept');
+        ctx.hud.toast(`${(fac?.name ?? 'THE LOCALS').toUpperCase()} REMEMBER THE ROUND. REPUTATION ${rep[sys.faction]}`, 'good');
+        ctx.hud.closePanel();
+      };
   }
 
   private openBasesPanel() {
@@ -796,6 +1016,17 @@ export class SurfaceMode implements Mode {
             this.camPos.set(0, 0, 0);
             audio.play('undock');
           }
+        }
+      } else if (this.life && !ctx.hud.panelOpen && (this.life.kioskAt(p.pos) || this.life.parkedNear(p.pos))) {
+        const k = this.life.kioskAt(p.pos);
+        if (k) {
+          prompt = `[E] ${KIOSK_LABEL[k.kind]}`;
+          if (E) this.useKiosk(k);
+        } else {
+          const v = this.life.parkedNear(p.pos)!;
+          const net = swapPrice(ctx.state.ship, v.offer!);
+          prompt = `[E] Inspect ${v.offer!.bp.name} (${v.offer!.cls})  ·  ${net >= 0 ? net + ' cr after trade-in' : 'you get ' + -net + ' cr'}`;
+          if (E) this.openShipOffer(v);
         }
       } else if (look && look.dist < 5 && isToggleable(look.block)) {
         const open = !BLOCKS[look.block].solid;

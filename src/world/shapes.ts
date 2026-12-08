@@ -70,3 +70,19 @@ export function shapeBoxes(id: number): Box[] {
   cache[id] = c;
   return c;
 }
+
+const FULL: Box[] = [bx(0, 0, 0, 1, 1, 1)];
+const SHAPED_COLLISION = new Set(['stairs', 'slab', 'pot', 'strip', 'door', 'hatch']);
+const colCache: (Box[] | undefined)[] = [];
+/** Collision boxes for a solid block, in block units. Stairs, slabs, closed doors and the like use their real
+ * shape so you can walk up a staircase step by step; everything else is a full cube. */
+export function collisionBoxes(id: number): Box[] {
+  let c = colCache[id];
+  if (c) return c;
+  const d = BLOCKS[id];
+  if (d?.shape && SHAPED_COLLISION.has(d.shape)) c = d.shape === 'pot' ? [bx(0.25, 0, 0.25, 0.75, 0.5, 0.75)] : shapeBoxes(id);
+  else if (d?.colH !== undefined) c = [bx(0, 0, 0, 1, d.colH, 1)];
+  else c = FULL;
+  colCache[id] = c;
+  return c;
+}

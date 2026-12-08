@@ -5,6 +5,7 @@ import { bodyTextures, diskTexture, glowTexture } from './planetTexture';
 import { buildStationModel, animateStation } from './stationModel';
 import { skyPixels, SKY_W, SKY_H } from './nebulaSky';
 import { AsteroidView } from './asteroids';
+import { makePlanetLook, type PlanetLook } from './planetShader';
 
 // Everything static-ish in a star system: star (or black hole), bodies, stations, starfield.
 // Pure view: positions come from universe.ts + state.time.
@@ -17,6 +18,7 @@ export interface BodyView {
   mesh: THREE.Mesh; // spinning surface (sphere) or ring segment
   clouds?: THREE.Mesh;
   atmo?: THREE.Mesh;
+  look?: PlanetLook;
   spin: number; // rad/s
   ringR?: number; // ringworld: radius of the arc
   ringArc?: number;
@@ -244,14 +246,20 @@ export class SystemView {
       group.add(holder);
       return { body: b, group, mesh, spin: 0, ringR, ringArc: arc, ringBand: band };
     }
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(b.radius, 48, 24), new THREE.MeshLambertMaterial({ map: tex.surface }));
+    // glitch worlds keep the plain material: their texture swaps every few frames
+    const look = b.glitch ? null : makePlanetLook(b.params, tex.surface, b.seed);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(b.radius, 64, 32), look ? look.surface : new THREE.MeshLambertMaterial({ map: tex.surface }));
     group.add(mesh);
-    const view: BodyView = { body: b, group, mesh, spin };
+    const view: BodyView = { body: b, group, mesh, spin, look: look ?? undefined };
     if (b.rings) {
       view.rings = buildRings(b.rings);
       group.add(view.rings);
     }
-    if (tex.clouds) {
+    if (look?.clouds) {
+      const cl = new THREE.Mesh(new THREE.SphereGeometry(b.radius * 1.02, 48, 24), look.clouds);
+      group.add(cl);
+      view.clouds = cl;
+    } else if (tex.clouds && !look) {
       const cl = new THREE.Mesh(new THREE.SphereGeometry(b.radius * 1.025, 40, 20), new THREE.MeshLambertMaterial({ map: tex.clouds, transparent: true, depthWrite: false }));
       group.add(cl);
       view.clouds = cl;
@@ -277,6 +285,7 @@ export class SystemView {
       if (v.body.kind !== 'ringworld') {
         v.mesh.rotation.y = (t * v.spin) % TAU;
         if (v.clouds) v.clouds.rotation.y = (t * v.spin * 1.3) % TAU;
+        v.look?.update(v.group.position, (t * v.spin * 0.3) % TAU + v.mesh.rotation.y, t);
       } else {
         // ringworld segment: habitat side (local -Z, toward the arc's axis) faces the star
         v.group.rotation.y = Math.atan2(p[0], p[2]);

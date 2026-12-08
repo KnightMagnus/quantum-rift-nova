@@ -58,6 +58,11 @@ export class Input {
   held(button: number) {
     return (this.buttons & (1 << button)) !== 0;
   }
+  /** Drop this frame's edge events so a key press can't leak into the next mode. */
+  consume() {
+    this.justPressed.clear();
+    this.justClicked = 0;
+  }
   /** Call at end of frame */
   endFrame() {
     this.justPressed.clear();
