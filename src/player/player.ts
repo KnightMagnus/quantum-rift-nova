@@ -42,6 +42,8 @@ export class Player {
   hotbar: number[] = [];
   selected = 0;
   lookHit: RayHit | null = null;
+  /** Binocular magnification (1 = normal view). Narrows the FOV and slows the mouse to match. */
+  zoom = 1;
   canEdit = true;
   onHotbarChange?: () => void;
   /** Called after a block is placed (surface mode names bases). */
@@ -154,8 +156,8 @@ export class Player {
   update(dt: number, lookEnabled: boolean) {
     const inp = this.input;
     if (lookEnabled && inp.locked) {
-      this.yaw -= inp.mouseDX * 0.0024 * settings.sens;
-      this.pitch -= inp.mouseDY * 0.0024 * settings.sens * (settings.invertY ? -1 : 1);
+      this.yaw -= (inp.mouseDX * 0.0024 * settings.sens) / this.zoom;
+      this.pitch -= ((inp.mouseDY * 0.0024 * settings.sens) / this.zoom) * (settings.invertY ? -1 : 1);
       this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch));
     }
     if (!this.frozen) this.physics(dt);
@@ -184,7 +186,7 @@ export class Player {
       this.body.animate(dt, this.onGround ? Math.hypot(this.vel.x, this.vel.z) : 0);
     }
     this.camera.aspect = innerWidth / innerHeight;
-    this.camera.fov = settings.fov;
+    this.camera.fov = settings.fov / this.zoom;
     this.camera.updateProjectionMatrix();
     if (lookEnabled) this.interact(dt);
     else this.highlight.visible = false;

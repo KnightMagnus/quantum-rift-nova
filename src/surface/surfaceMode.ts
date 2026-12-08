@@ -121,6 +121,9 @@ export class SurfaceMode implements Mode {
   private graveMesh: THREE.Mesh | null = null;
   private wayMesh: THREE.Mesh | null = null;
   private meteors: Meteors | null = null;
+  private binoOn = false;
+  private binoEl: HTMLDivElement | null = null;
+  private binoTick = 0;
   private recall: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; dur: number } | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
@@ -395,6 +398,9 @@ export class SurfaceMode implements Mode {
     this.graveMesh = null;
     this.wayMesh = null;
     this.recall = null;
+    this.binoEl?.remove();
+    this.binoEl = null;
+    if (this.player) this.player.zoom = 1;
     this.fauna?.dispose();
     this.fauna = null;
     this.shipObj?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -556,6 +562,7 @@ export class SurfaceMode implements Mode {
     this.updateGrave(state.time);
     this.updateWaypoint();
     this.updateRecall(dt);
+    this.updateBinoculars(dt);
     if (this.meteors && this.world) {
       const hit = this.meteors.update(dt, this.world, fp, daylight < 0.3 && !this.base);
       if (hit) {
@@ -1555,6 +1562,37 @@ export class SurfaceMode implements Mode {
     const ref = this.inShip ? this.shipPos : this.player!.pos;
     this.graveMesh.position.set(ref.x + this.wd(g.x - ref.x), g.y + 20, ref.z + this.wd(g.z - ref.z));
     (this.graveMesh.material as THREE.MeshBasicMaterial).opacity = Math.floor(t * 3) % 2 ? 0.6 : 0.35;
+  }
+
+  /** Hold Z on foot: 5x binoculars with a rangefinder readout. */
+  private updateBinoculars(dt: number) {
+    const p = this.player;
+    if (!p) return;
+    const ctx = this.ctx;
+    const on = !this.inShip && !this.driving && !ctx.hud.panelOpen && ctx.input.locked && ctx.input.down('KeyZ');
+    const goal = on ? 5 : 1;
+    p.zoom += (goal - p.zoom) * Math.min(1, dt * 10);
+    if (Math.abs(p.zoom - goal) < 0.01) p.zoom = goal;
+    // eyepiece vignette
+    if (!this.binoEl) {
+      this.binoEl = document.createElement('div');
+      Object.assign(this.binoEl.style, { position: 'absolute', inset: '0', pointerEvents: 'none', background: 'radial-gradient(ellipse 46% 62% at 50% 50%, transparent 80%, rgba(0,0,0,0.92) 100%)' });
+      ctx.hud.root.prepend(this.binoEl); // under the HUD panels
+    }
+    this.binoEl.style.opacity = String(Math.max(0, Math.min(1, (p.zoom - 1) / 2)));
+    if (!on) {
+      if (this.binoOn) ctx.hud.center('');
+      this.binoOn = false;
+      return;
+    }
+    this.binoOn = true;
+    this.binoTick -= dt;
+    if (this.binoTick > 0) return;
+    this.binoTick = 0.15;
+    const hit = this.world!.raycast(p.eye, p.forward(), 400, true);
+    let txt = 'RANGE  ---';
+    if (hit) txt = `${Math.round(hit.dist)} m · ${blockLabel(hit.block).toUpperCase()}`;
+    ctx.hud.center(txt);
   }
 
   /** U on foot: the parked ship flies over and lands beside you. */
