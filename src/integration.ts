@@ -1,3 +1,4 @@
+import type { MarketSite } from './economy/market';
 import * as THREE from 'three';
 import type { GameCtx, Mode } from './core/game';
 import type { ShipBlueprint, ShipStats } from './ship/types';
@@ -32,8 +33,8 @@ export function makeMode(name: 'space' | 'galaxy' | 'shipyard', ctx: GameCtx): M
   return new C(ctx);
 }
 
-export function openTrade(ctx: GameCtx, station: number) {
-  const fn = get<(ctx: GameCtx, station: number) => void>('./economy/tradeUI.ts', 'openTradePanel');
+export function openTrade(ctx: GameCtx, station: number | MarketSite) {
+  const fn = get<(ctx: GameCtx, station: number | MarketSite) => void>('./economy/tradeUI.ts', 'openTradePanel');
   if (fn) fn(ctx, station);
   else ctx.hud.openPanel('TRADE TERMINAL', '<p class="muted">Market offline.</p>');
 }

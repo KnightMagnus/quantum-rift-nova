@@ -15,7 +15,7 @@ export interface Settings {
 }
 
 const KEY = 'qrnova.settings';
-export const DEFAULTS: Settings = { sens: 1, invertY: false, fov: 60, volume: 0.7, music: 0.35, guide: true };
+export const DEFAULTS: Settings = { sens: 1, invertY: false, fov: 72, volume: 0.7, music: 0.35, guide: true };
 
 function load(): Settings {
   try {

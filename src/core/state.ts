@@ -31,7 +31,7 @@ export interface GameState {
   warpCells: number;
   /** Wreck sites you salvaged or claimed, by site id. */
   sites?: Record<string, 'salvaged' | 'claimed'>;
-  suit: { energy: number; shield: number; jet: number; upgrades: number };
+  suit: { energy: number; shield: number; jet: number; upgrades: number; /** mining tool marks (faster mining, wider scanner pulse) */ tool?: number };
   reputation: number[]; // per faction, -100..100
   discoveries: Record<string, Discovery>;
   visitedSystems: number[];

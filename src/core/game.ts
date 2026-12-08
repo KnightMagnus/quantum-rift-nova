@@ -1,3 +1,4 @@
+import type { MarketSite } from '../economy/market';
 import type * as THREE from 'three';
 import type { PixelRenderer } from './renderer';
 import type { Input } from './input';
@@ -47,7 +48,8 @@ export interface GameCtx {
   /** Change current system (after a warp). */
   setSystem(id: number): void;
   /** Open station UIs (implemented by the station/economy module, wired in main). */
-  openTrade(station: number): void;
+  /** a station index, or a market site such as a planet outpost */
+  openTrade(station: number | MarketSite): void;
   /** Effects bus for post-processing (entry flash, glitch...). */
   fx: { flash: number; glitch: number; tint: [number, number, number]; tintAmt: number; shake: number };
 }

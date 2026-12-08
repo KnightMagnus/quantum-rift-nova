@@ -62,7 +62,7 @@ const ctx: GameCtx = {
       .catch((e) => console.warn('save failed', e))
       .finally(() => (saving = false));
   },
-  openTrade(station: number) {
+  openTrade(station) {
     openTrade(ctx, station);
   },
   fx: { flash: 0, glitch: 0, tint: [1, 1, 1], tintAmt: 0, shake: 0 },
@@ -245,6 +245,7 @@ function help() {
       <tr><td>T / G / X</td><td>cycle target / galaxy map + warp / jettison cargo</td></tr>
       <tr><td>Climb above 150</td><td>leave a planet's atmosphere</td></tr>
       <tr><th>GENERAL</th><th></th></tr>
+      <tr><td>F2</td><td>hide / show the HUD (screenshots)</td></tr>
       <tr><td>P</td><td>pause menu and settings (or ESC with the mouse released)</td></tr>
       <tr><td>L</td><td>journal: jobs, first steps, discoveries</td></tr>
       <tr><td>M / N</td><td>mute / next radio station</td></tr>
@@ -266,7 +267,7 @@ function menu() {
      <table>
        <tr><td>Mouse sensitivity</td><td><input id="s-sens" type="range" min="0.3" max="2.5" step="0.05" value="${settings.sens}"/> <span id="v-sens"></span></td></tr>
        <tr><td>Invert mouse Y</td><td><input id="s-inv" type="checkbox" ${settings.invertY ? 'checked' : ''}/></td></tr>
-       <tr><td>Field of view (on foot)</td><td><input id="s-fov" type="range" min="45" max="95" step="1" value="${settings.fov}"/> <span id="v-fov"></span></td></tr>
+       <tr><td>Field of view (on foot)</td><td><input id="s-fov" type="range" min="50" max="100" step="1" value="${settings.fov}"/> <span id="v-fov"></span></td></tr>
        <tr><td>Effects volume</td><td><input id="s-vol" type="range" min="0" max="1" step="0.05" value="${settings.volume}"/> <span id="v-vol"></span></td></tr>
        <tr><td>Radio volume</td><td><input id="s-mus" type="range" min="0" max="1" step="0.05" value="${settings.music}"/> <span id="v-mus"></span></td></tr>
        <tr><td>Graphics</td><td><button id="s-q">${quality.high ? 'HIGH' : 'LOW'}</button> <span class="muted">F4 toggles too</span></td></tr>
@@ -389,6 +390,10 @@ function frame(now: number) {
   }
   if (input.pressed('KeyM')) hud.toast(audio.toggleMute() ? 'MUTED' : 'SOUND ON');
   if (input.pressed('KeyN')) hud.toast(audio.radioNext());
+  if (input.pressed('F2')) {
+    // photo mode: hide every HUD element (the game keeps running)
+    hud.root.style.visibility = hud.root.style.visibility === 'hidden' ? '' : 'hidden';
+  }
   if (input.pressed('F4')) {
     hud.toast(quality.toggle() ? 'GRAPHICS: HIGH (finer pixels, glow, clouds)' : 'GRAPHICS: LOW (chunkier pixels, faster)');
     renderer.resize();

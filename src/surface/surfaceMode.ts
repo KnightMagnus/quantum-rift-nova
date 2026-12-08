@@ -1,4 +1,7 @@
 import { settings } from '../core/settings';
+import type { MarketSite } from '../economy/market';
+import type { Economy } from '../core/universe';
+import { TOOL_SPEED } from '../player/player';
 import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
@@ -21,7 +24,7 @@ import { openBuildMenu } from '../ui/buildMenu';
 import { Names } from '../core/names';
 import { isToggleable } from '../core/blocks';
 import { StationLife } from '../station/stationLife';
-import { ScanPulse, SCAN_COOLDOWN } from './scanPulse';
+import { ScanPulse, SCAN_COOLDOWN, pulseRadius } from './scanPulse';
 import { Wrecks, salvageFor, type WreckSite } from './wrecks';
 import { offersFor, startMission, missionProgress, canTurnIn, cargoNote, MAX_MISSIONS, MissionTracker } from '../economy/missions';
 import { ITEM, autoFuelCell } from '../core/state';
@@ -39,6 +42,8 @@ const KIOSK_LABEL: Record<Kiosk['kind'], string> = { trade: 'Trade goods', ships
 export const SUIT_MAX = 5;
 export const SUIT_RESIST = 0.12; // hazard damage cut per mark
 export const SUIT_JET = 0.1; // jetpack drain cut per mark
+export const TOOL_MAX = 4;
+export const toolUpgradeCost = (lvl: number) => Math.round(300 * Math.pow(lvl + 1, 1.7) / 10) * 10;
 export const suitUpgradeCost = (lvl: number) => Math.round(400 * Math.pow(lvl + 1, 1.6) / 10) * 10;
 
 function cantinaTips(system: string, bodies: string[], faction: string): string[] {
@@ -729,10 +734,14 @@ export class SurfaceMode implements Mode {
     const suit = ctx.state.suit;
     const lvl = suit.upgrades ?? 0;
     const cost = suitUpgradeCost(lvl);
+    const tool = suit.tool ?? 0;
+    const toolCost = toolUpgradeCost(tool);
     const el = ctx.hud.openPanel(
       'SUIT OUTFITTER',
       `<p>Exosuit mark <b>${lvl + 1}</b> of ${SUIT_MAX + 1}. Each mark hardens the shell against hazards (−${Math.round(SUIT_RESIST * 100)}% damage) and makes the jetpack ${Math.round(SUIT_JET * 100)}% thriftier.</p>` +
         (lvl >= SUIT_MAX ? '<p class="good">Fully upgraded.</p>' : `<button id="suit-up" ${cost > ctx.state.credits ? 'disabled' : ''}>UPGRADE TO MARK ${lvl + 2}: ${cost} cr</button>`) +
+        `<h3>MINING TOOL</h3><p>Tool mark <b>${tool + 1}</b> of ${TOOL_MAX + 1}. Each mark mines ${Math.round(TOOL_SPEED * 100)}% faster and widens the scanner pulse by 6 m (now ${pulseRadius(tool)} m).</p>` +
+        (tool >= TOOL_MAX ? '<p class="good">Fully upgraded.</p>' : `<button id="tool-up" ${toolCost > ctx.state.credits ? 'disabled' : ''}>UPGRADE TOOL TO MARK ${tool + 2}: ${toolCost} cr</button>`) +
         `<p><button id="suit-fill" ${ctx.state.credits < 30 ? 'disabled' : ''}>RECHARGE SHIELD AND LIFE SUPPORT: 30 cr</button></p>`,
     );
     const up = el.querySelector<HTMLButtonElement>('#suit-up');
@@ -743,6 +752,16 @@ export class SurfaceMode implements Mode {
         suit.upgrades = lvl + 1;
         audio.play('levelup');
         ctx.hud.toast(`SUIT UPGRADED TO MARK ${lvl + 2}`, 'good');
+        this.openSuitShop();
+      };
+    const tup = el.querySelector<HTMLButtonElement>('#tool-up');
+    if (tup)
+      tup.onclick = () => {
+        if (ctx.state.credits < toolCost) return;
+        ctx.state.credits -= toolCost;
+        suit.tool = tool + 1;
+        audio.play('levelup');
+        ctx.hud.toast(`MINING TOOL UPGRADED TO MARK ${tool + 2}`, 'good');
         this.openSuitShop();
       };
     const fill = el.querySelector<HTMLButtonElement>('#suit-fill');
@@ -1183,11 +1202,12 @@ export class SurfaceMode implements Mode {
         prompt = `[E] Base computer${b ? ' · ' + this.baseName(b) : ''}  ·  [B] bases`;
         if (E && b) this.renameBase(b);
       } else if (look && look.dist < 4 && look.block === B.TERMINAL) {
-        prompt = '[E] Trade terminal';
-        if (E) {
+        const post = this.kind === 'body' ? this.outpostSite() : null;
+        prompt = post ? `[E] ${post.name} trade terminal` : '[E] Trade terminal';
+        if (E && (post || this.kind === 'station')) {
           audio.play('open');
           ctx.input.unlock();
-          ctx.openTrade(this.index);
+          ctx.openTrade(post ?? this.index);
         }
       } else if (look && look.dist < 4 && look.block === B.SHIPYARD) {
         prompt = '[E] Shipyard';
@@ -1209,6 +1229,23 @@ export class SurfaceMode implements Mode {
     audio.play('complete');
     this.ctx.hud.toast(`DISCOVERED ${kind.toUpperCase()}: ${name}  +${value} cr`, 'good', 3500);
     return true;
+  }
+
+  // ---------- planet outposts ----------
+  /** Market for the trading outpost the player is standing in. */
+  private outpostSite(): MarketSite | null {
+    if (!this.terrain || !this.planet) return null;
+    const p = this.player!.pos;
+    const near = this.terrain.nearestLandmark(p.x, p.z, 16);
+    if (!near || near.lm.kind !== 'outpost') return null;
+    const econ: Economy[] = ['Mining', 'Frontier', 'Agrarian', 'Industrial'];
+    return {
+      key: `outpost:${this.planet.seed}:${near.lm.seed}`,
+      seed: near.lm.seed,
+      economy: econ[near.lm.seed % econ.length],
+      faction: this.ctx.system().faction,
+      name: `${Names.generic(hash32('outpost', near.lm.seed))} Outpost`,
+    };
   }
 
   // ---------- dropped items ----------
@@ -1322,12 +1359,12 @@ export class SurfaceMode implements Mode {
     this.pulseCd = SCAN_COOLDOWN;
     setFlag(ctx.state, 'pulse');
     audio.play('scan');
-    const res = this.pulse.fire(this.world, this.player.pos);
+    const res = this.pulse.fire(this.world, this.player.pos, pulseRadius(ctx.state.suit.tool ?? 0));
     const parts = Object.entries(res.counts)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 4)
       .map(([n, c]) => `${c} ${n.replace(' Ore', '')}`);
-    ctx.hud.toast(parts.length ? `SCANNER: ${parts.join(' · ')} blocks, ${res.markers} marked` : 'SCANNER: no deposits within 28 m', parts.length ? 'good' : 'info', 4000);
+    ctx.hud.toast(parts.length ? `SCANNER: ${parts.join(' · ')} blocks, ${res.markers} marked` : `SCANNER: no deposits within ${pulseRadius(ctx.state.suit.tool ?? 0)} m`, parts.length ? 'good' : 'info', 4000);
   }
 
   private scan() {

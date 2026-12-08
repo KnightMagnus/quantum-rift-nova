@@ -10,6 +10,8 @@ import { applyCurvature } from '../world/voxelMaterial';
 import { collisionBoxes, type Box } from '../world/shapes';
 import { buildHumanoid, ASTRONAUT, type Humanoid } from '../actors/humanoid';
 
+/** mining speed gained per tool mark */
+export const TOOL_SPEED = 0.3;
 const FULL_CELL: Box[] = [{ min: [0, 0, 0], max: [1, 1, 1] }];
 
 // First-person explorer: walk, jump, jetpack, swim, mine, place.
@@ -322,7 +324,7 @@ export class Player {
         this.mineProgress = 0;
       }
       if (def.hardness !== Infinity) {
-        this.mineProgress += dt;
+        this.mineProgress += dt * (1 + TOOL_SPEED * (this.state.suit.tool ?? 0));
         if (Math.random() < dt * 10) audio.play('mine', 0.5, 0.9 + Math.random() * 0.3);
         const t = Math.min(1, this.mineProgress / def.hardness);
         const s = 1.004 - t * 0.5;

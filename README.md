@@ -22,7 +22,7 @@ npm run build    # static site in dist/
 
 ## What's in the prototype
 
-- **Planets.** Each planet is a flat world that wraps on both axes (256 to 1024 blocks around), drawn with a curved horizon. From orbit the same terrain is painted onto a sphere, so the coastline you see from space is the one you land on. 3 to 4 biomes per planet out of 24 (salt flats, red mesas, mangroves, giant mushroom forests, bone plains, floating isles and more). Underground there are tunnels, caverns, glowing chambers and ore veins in depth bands; on top, oceans with shelves and trenches, frozen polar seas, and rare landmarks you can spot from far off: stone arches, crystal spires, buttes with waterfalls, hoodoos, ruins, giant fossils and impact craters.
+- **Planets.** Each planet is a flat world that wraps on both axes (256 to 1024 blocks around), drawn with a curved horizon. From orbit the same terrain is painted onto a sphere, so the coastline you see from space is the one you land on. 3 to 4 biomes per planet out of 24 (salt flats, red mesas, mangroves, giant mushroom forests, bone plains, floating isles and more). Underground there are tunnels, caverns, glowing chambers and ore veins in depth bands; on top, oceans with shelves and trenches, frozen polar seas, and rare landmarks you can spot from far off: stone arches, crystal spires, buttes with waterfalls, hoodoos, ruins, giant fossils and impact craters. Trading outposts dot the land too: a hut with a trade terminal, a lit landing pad and a beacon mast, where you can sell ore and refuel without flying to orbit.
 - **Fauna.** 3 to 7 species per planet, assembled from voxel parts (eight body plans with horns, crests, tails, wings and shells) and named from a seeded syllable language. They graze, flee, herd, hunt, fly or burrow. Scanning them (F) logs a discovery and pays credits.
 - **Weather and hazards.** Day/night cycles, rain, electrical storms, acid rain, blizzards, ash and dust storms, aurora at night. Each world type has a hazard your suit shield absorbs; shelter overhead and the ship protect you, and Lumite ore recharges the suit.
 - **Ships.** A ship is a set of blocks, and the blocks decide its stats: thrusters for acceleration, reactors for power, wings for turning in atmosphere, pulse drive rings for in-system cruising, warp coils for jump range, cargo bays, shields and lasers. Ships are edited in the station shipyard, or you can buy one of three premade hulls.
@@ -38,6 +38,7 @@ npm run build    # static site in dist/
 - **Compass and markers.** A compass strip above the hotbar shows your ship, your bases, the nearest landmark, the nearest crashed ship and anything you dropped.
 - **Death.** Dying on foot leaves a third of your items (job cargo excepted) at the spot under a red beacon; walk back and press E to pick them up. Dying in space costs your trade cargo and some credits, and a station tows you in.
 - **Cells.** Fuel Cells load themselves when the ship's tank drops below 15% and refill 40% of it. Shield Cells fully recharge the suit when you press R without Lumite.
+- **Mining tool.** The suit outfitter also sells five tool marks; each mines 30% faster and widens the scanner pulse by 6 m.
 - **Save slots.** Three slots on the title screen, each showing its system, credits and play time.
 - **Suit scanner.** Q sends out a pulse that marks the ore deposits within about 28 blocks for half a minute, richest first.
 - **Look.** Everything renders at half screen resolution (a third on the low setting) with ordered dithering and a crushed palette. Block faces take light from the sun's direction, nights are lit by a dim blue moon, haze brightens toward the sun, and a deck of blocky clouds drifts overhead, dragging its shadows across the ground. From orbit, planets show a stepped day/night line, drifting pixel clouds with shadows, glinting oceans and glowing lava seas on the night side. Block textures are 16 by 16 texels with a little grain. F4 switches to a faster low setting with chunkier pixels and no glow or clouds.
@@ -59,6 +60,7 @@ npm run build    # static site in dist/
 | E | board ship, use terminals and kiosks, inspect a ship for sale |
 | V | first / third person |
 | P / L | pause menu and settings / journal |
+| F2 / F4 | hide the HUD / graphics quality |
 
 | Ship | |
 | --- | --- |
