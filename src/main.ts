@@ -242,7 +242,7 @@ function help() {
       <tr><td>E</td><td>board ship, use terminal or kiosk, inspect a ship for sale</td></tr>
       <tr><td>K</td><td>drop a waypoint on a planet (shown on the compass); K near it clears it</td></tr>
       <tr><td>G</td><td>feed the creature you look at (Caps, or Ferrox for rock-eaters): it follows you; E rides a big one</td></tr>
-      <tr><td>X</td><td>cast a fishing line into water, acid or lava; X again when the bobber dips</td></tr><tr><td>Z (hold)</td><td>binoculars with a rangefinder (on foot)</td></tr>
+      <tr><td>X</td><td>cast a fishing line into water, acid or lava; X again when the bobber dips</td></tr><tr><td>O</td><td>overseer's office, when looking at a planet outpost's trade terminal</td></tr><tr><td>Z (hold)</td><td>binoculars with a rangefinder (on foot)</td></tr>
       <tr><td>U</td><td>call your parked ship to land beside you (2 fuel)</td></tr>
       <tr><td>Y</td><td>deploy your rover (buy one at the suit outfitter); E to drive, WASD, E to get out</td></tr>
       <tr><td>V</td><td>first / third person camera</td></tr>
