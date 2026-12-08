@@ -367,9 +367,10 @@ export class SurfaceMode implements Mode {
     worldUniforms.uSunDir.value.copy(this.sky!.sunDir);
     worldUniforms.uHasSun.value = this.planet ? 1 : 0;
     // props, ships and creatures: dim blue moonlight at night instead of a flat grey
-    this.hemi.intensity = this.planet ? 0.12 + daylight * 1.1 : 1.7;
+    // three's Lambert divides by pi, so props need about twice the light to sit level with the voxels
+    this.hemi.intensity = this.planet ? 0.2 + daylight * 2.0 : 2.6;
     this.hemi.color.setRGB(1, 1, 1).lerp(_moon, 1 - daylight);
-    this.sun.intensity = this.planet ? daylight * 1.3 : 0.4;
+    this.sun.intensity = this.planet ? daylight * 2.2 : 0.8;
     this.sun.position.copy(this.sky!.sunDir).multiplyScalar(100).add(this.camera.position);
     this.sun.target.position.copy(this.camera.position);
 

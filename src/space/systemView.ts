@@ -6,6 +6,7 @@ import { buildStationModel, animateStation } from './stationModel';
 import { skyPixels, SKY_W, SKY_H } from './nebulaSky';
 import { AsteroidView } from './asteroids';
 import { makePlanetLook, type PlanetLook } from './planetShader';
+import { quality } from '../core/quality';
 
 // Everything static-ish in a star system: star (or black hole), bodies, stations, starfield.
 // Pure view: positions come from universe.ts + state.time.
@@ -285,7 +286,8 @@ export class SystemView {
       if (v.body.kind !== 'ringworld') {
         v.mesh.rotation.y = (t * v.spin) % TAU;
         if (v.clouds) v.clouds.rotation.y = (t * v.spin * 1.3) % TAU;
-        v.look?.update(v.group.position, (t * v.spin * 0.3) % TAU + v.mesh.rotation.y, t);
+        v.look?.update(v.group.position, (t * v.spin * 0.3) % TAU + v.mesh.rotation.y, t, quality.high);
+        if (v.clouds && v.look) v.clouds.visible = quality.high;
       } else {
         // ringworld segment: habitat side (local -Z, toward the arc's axis) faces the star
         v.group.rotation.y = Math.atan2(p[0], p[2]);

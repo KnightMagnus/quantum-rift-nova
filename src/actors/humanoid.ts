@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Rng, hash32 } from '../core/rng';
 import { applyCurvature } from '../world/voxelMaterial';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // Blocky figures for the player's suit and station crowds. Every part is a box with flat Lambert colour,
 // pivoted at the joint so a single walk phase swings arms and legs. Height is about 1.8 blocks.
@@ -46,25 +47,25 @@ export function crowdLook(seed: number): HumanoidLook {
 export const ASTRONAUT: HumanoidLook = { species: 'human', suit: 0xeeeae0, trim: 0xe8742a, skin: 0xe0b090, visor: 0x5ae8ff, helmet: true, pack: true };
 
 export function buildHumanoid(look: HumanoidLook, curved = false): Humanoid {
-  const mats = new Map<number, THREE.Material>();
-  const mat = (c: number, emissive = false) => {
-    const k = c + (emissive ? 0x1000000 : 0);
-    let m = mats.get(k);
-    if (!m) {
-      m = emissive ? new THREE.MeshBasicMaterial({ color: c }) : new THREE.MeshLambertMaterial({ color: c });
-      if (curved) applyCurvature(m);
-      mats.set(k, m);
-    }
-    return m;
-  };
+  // one vertex-coloured material per figure, one merged mesh per moving part: ~6 draw calls a figure
+  const lambert = new THREE.MeshLambertMaterial({ vertexColors: true });
+  if (curved) applyCurvature(lambert);
   const geos: THREE.BufferGeometry[] = [];
+  const parts = new Map<THREE.Object3D, THREE.BufferGeometry[]>();
+  const col = new THREE.Color();
   const box = (w: number, h: number, d: number, c: number, x: number, y: number, z: number, parent: THREE.Object3D, emissive = false) => {
-    const g = new THREE.BoxGeometry(w, h, d);
-    geos.push(g);
-    const m = new THREE.Mesh(g, mat(c, emissive));
-    m.position.set(x, y, z);
-    parent.add(m);
-    return m;
+    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
+    g.translate(x, y, z);
+    col.setHex(c);
+    // Lambert under the scene's lights reads about half as bright as the voxels: lift the suit colours to match
+    col.multiplyScalar(emissive ? 1.8 : 1.15);
+    const n = g.getAttribute('position').count;
+    const cs = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) cs.set([col.r, col.g, col.b], i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(cs, 3));
+    let list = parts.get(parent);
+    if (!list) parts.set(parent, (list = []));
+    list.push(g);
   };
   const s = look.species;
   const scale = s === 'tall' ? 1.15 : s === 'stout' ? 0.88 : 1;
@@ -92,14 +93,13 @@ export function buildHumanoid(look: HumanoidLook, curved = false): Humanoid {
   }
   // torso
   const torsoH = 0.62;
-  const torso = box(0.5 * wide, torsoH, 0.3, look.suit, 0, torsoH / 2, 0, hip);
+  box(0.5 * wide, torsoH, 0.3, look.suit, 0, torsoH / 2, 0, hip);
   box(0.52 * wide, 0.08, 0.32, look.trim, 0, torsoH * 0.55, 0, hip); // chest stripe
   box(0.18, 0.12, 0.04, look.visor, 0.1 * wide, torsoH * 0.75, -0.16, hip, true); // status light
   if (look.pack) {
     box(0.42 * wide, 0.5, 0.2, look.trim === 0xffffff ? 0x8a8a8a : 0xb8b4aa, 0, torsoH * 0.55, 0.24, hip);
     box(0.08, 0.08, 0.04, 0xff5040, -0.12, torsoH * 0.75, 0.35, hip, true);
   }
-  void torso;
   // arms pivot at the shoulder
   const arms: THREE.Group[] = [];
   for (const side of [-1, 1]) {
@@ -130,6 +130,13 @@ export function buildHumanoid(look: HumanoidLook, curved = false): Humanoid {
     box(0.07, 0.05, 0.02, 0x101010, 0.07, hh * 0.62, -0.165, head);
     if (s === 'stout') box(hw + 0.04, 0.06, 0.34, look.trim, 0, hh + 0.06, 0, head);
   }
+  for (const [parent, list] of parts) {
+    const merged = mergeGeometries(list);
+    list.forEach((g) => g.dispose());
+    if (!merged) continue;
+    geos.push(merged);
+    parent.add(new THREE.Mesh(merged, lambert));
+  }
   let phase = 0;
   let breathe = Math.random() * 6;
   const animate = (dt: number, speed: number) => {
@@ -150,7 +157,7 @@ export function buildHumanoid(look: HumanoidLook, curved = false): Humanoid {
     dispose() {
       root.removeFromParent();
       geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
+      lambert.dispose();
     },
   };
 }

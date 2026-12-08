@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Rng, hash32 } from '../core/rng';
 import type { PlanetPalette } from '../world/planet';
 import { CURVE_GLSL, worldUniforms } from '../world/voxelMaterial';
+import { quality } from '../core/quality';
 
 // Sky dome for planet surfaces: banded gradient with sun glow, blocky sun and moon, twinkling stars,
 // a drifting layer of chunky voxel clouds, and the other bodies of the system hanging in the sky.
@@ -246,6 +247,7 @@ export class Sky {
       // snap to 8-block steps so the cell grid stays put while the deck follows the camera
       this.clouds.position.set(Math.floor(cam.position.x / 8) * 8, CLOUD_Y, Math.floor(cam.position.z / 8) * 8);
       this.cloudMat.uniforms.uStorm.value = storm;
+      this.clouds.visible = quality.high;
     }
     (this.sun.material as THREE.MeshBasicMaterial).transparent = true;
     (this.sun.material as THREE.MeshBasicMaterial).opacity = 1 - storm * 0.7;

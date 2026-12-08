@@ -115,7 +115,7 @@ export function makeVoxelMaterial(atlas: THREE.Texture, transparent: boolean): T
         float fog = smoothstep(uFogNear, uFogFar, vDist);
         float scatter = pow(max(dot(vd, sunD), 0.0), 6.0) * uHasSun;
         vec3 fogDay = mix(uFogColor, uFogColor * 0.6 + sunCol * 0.55, scatter * 0.7);
-        vec3 fogNight = uFogColor * 0.05 + uNightTint * 0.025;
+        vec3 fogNight = uFogColor * 0.03 + uNightTint * 0.02;
         vec3 fogC = mix(fogNight, fogDay, d);
         col = mix(col, fogC, fog);
         gl_FragColor = vec4(col, tex.a);

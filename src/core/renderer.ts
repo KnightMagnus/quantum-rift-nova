@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { quality } from './quality';
 
 // Pixel renderer: draw the 3D scene into a low-res target, then upscale with hard pixels,
 // a 4x4 Bayer ordered dither and a per-channel palette crush. That's the whole "8-bit" look.
@@ -42,7 +43,7 @@ export class PixelRenderer {
   constructor(readonly canvas: HTMLCanvasElement) {
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.gl.setPixelRatio(1);
-    this.target = new THREE.WebGLRenderTarget(1, 1, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, depthBuffer: true, type: THREE.HalfFloatType });
+    this.target = new THREE.WebGLRenderTarget(1, 1, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, depthBuffer: true });
     const gopt = { magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, depthBuffer: false, type: THREE.HalfFloatType };
     this.glowA = new THREE.WebGLRenderTarget(1, 1, gopt);
     this.glowB = new THREE.WebGLRenderTarget(1, 1, gopt);
@@ -150,7 +151,7 @@ export class PixelRenderer {
     const gl = this.gl;
     gl.setRenderTarget(this.target);
     gl.render(scene, camera);
-    if (this.glow) {
+    if (this.glow && quality.high) {
       const w = this.glowA.width,
         h = this.glowA.height;
       this.fxQuad.material = this.bright;

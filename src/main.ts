@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PixelRenderer } from './core/renderer';
+import { quality } from './core/quality';
 import { Input } from './core/input';
 import { Hud } from './ui/hud';
 import { audio } from './core/audio';
@@ -201,6 +202,7 @@ function help() {
       <tr><td>R</td><td>recharge suit with Lumite ore</td></tr>
       <tr><td>E</td><td>board ship, use terminal or kiosk, inspect a ship for sale</td></tr>
       <tr><td>V</td><td>first / third person camera</td></tr>
+      <tr><td>F4</td><td>graphics quality high / low</td></tr>
       <tr><th>SHIP</th><th></th></tr>
       <tr><td>Mouse / W S</td><td>steer / throttle</td></tr>
       <tr><td>Space / Ctrl, A D</td><td>climb / descend, strafe</td></tr>
@@ -244,6 +246,7 @@ function frame(now: number) {
   if (input.pressed('KeyH')) help();
   if (input.pressed('KeyM')) hud.toast(audio.toggleMute() ? 'MUTED' : 'SOUND ON');
   if (input.pressed('KeyN')) hud.toast(audio.radioNext());
+  if (input.pressed('F4')) hud.toast(quality.toggle() ? 'GRAPHICS: HIGH (glow, clouds)' : 'GRAPHICS: LOW (faster)');
   state.time += dt;
   const before = current;
   try {
