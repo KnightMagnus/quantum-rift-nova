@@ -1,3 +1,4 @@
+import { settings } from '../core/settings';
 import * as THREE from 'three';
 import type { Input } from '../core/input';
 import type { ShipStats } from './types';
@@ -105,8 +106,8 @@ export class ShipFlight {
     const atmo = opts.env === 'atmosphere';
 
     // ---- rotation: mouse drives a virtual stick that drifts back to centre ----
-    this.stick.x += input.mouseDX * 0.0035 * this.sensitivity;
-    this.stick.y += input.mouseDY * 0.0035 * this.sensitivity * (this.invertY ? -1 : 1);
+    this.stick.x += input.mouseDX * 0.0035 * this.sensitivity * settings.sens;
+    this.stick.y += input.mouseDY * 0.0035 * this.sensitivity * settings.sens * (this.invertY !== settings.invertY ? -1 : 1);
     if (this.stick.lengthSq() > 1) this.stick.normalize();
     this.stick.multiplyScalar(Math.exp(-2.5 * dt));
 

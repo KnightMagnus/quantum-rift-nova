@@ -6,13 +6,16 @@ import { Hud } from './ui/hud';
 import { audio } from './core/audio';
 import type { GameCtx, Mode, ModeArgs, ModeName } from './core/game';
 import type { GameState } from './core/state';
-import { systemDetail, galaxy, type StarSystem } from './core/universe';
+import { systemDetail, galaxy, FACTIONS, type StarSystem } from './core/universe';
 import { EditStore } from './save/edits';
 import { saveGame, loadGame } from './save/save';
 import { SurfaceMode } from './surface/surfaceMode';
 import { B } from './core/blocks';
 import { hash32 } from './core/rng';
 import { makeMode, openTrade, defaultShip, shipStats } from './integration';
+import { settings, saveSettings, onSettings } from './core/settings';
+import { GUIDE, GUIDE_REWARD, nextStep, collectGuide } from './core/guide';
+import { missionProgress } from './economy/missions';
 
 const SLOT = 'slot1';
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -27,6 +30,7 @@ let sysCache: StarSystem | null = null;
 const modes = new Map<ModeName, Mode | null>();
 let current: Mode | null = null;
 let saveTimer = 0;
+let guideTimer = 0;
 let saving = false;
 
 const ctx: GameCtx = {
@@ -164,7 +168,7 @@ async function title() {
       <button id="t-new">NEW GALAXY</button>
     </div>
     <p style="font-size:13px">SEED <input id="t-seed" style="font:inherit;width:120px;background:#140a02;color:#ffb340;border:2px solid #a8661a;padding:4px" placeholder="random"/></p>
-    <p style="font-size:12px;opacity:.6">WASD move · mouse look · LMB mine · RMB place · E interact · F scan · H help</p>`;
+    <p style="font-size:12px;opacity:.6">WASD move · mouse look · LMB mine · RMB place · E interact · F scan · P menu · H help</p>`;
   const go = (s: GameState, e: EditStore) => {
     audio.unlock();
     state = s;
@@ -216,9 +220,110 @@ function help() {
       <tr><td>T / G / X</td><td>cycle target / galaxy map + warp / jettison cargo</td></tr>
       <tr><td>Climb above 150</td><td>leave a planet's atmosphere</td></tr>
       <tr><th>GENERAL</th><th></th></tr>
+      <tr><td>P</td><td>pause menu and settings (or ESC with the mouse released)</td></tr>
+      <tr><td>L</td><td>journal: jobs, first steps, discoveries</td></tr>
       <tr><td>M / N</td><td>mute / next radio station</td></tr>
       <tr><td>ESC</td><td>release mouse / close panel</td></tr>
     </table>`,
+  );
+}
+
+onSettings(() => audio.setVolumes(settings.volume, settings.music));
+
+// ---------- menu, settings, journal ----------
+function menu() {
+  if (hud.panelOpen) hud.closePanel();
+  input.unlock();
+  const el = hud.openPanel(
+    'PAUSED',
+    `<p><button id="m-resume">RESUME</button> <button id="m-journal">JOURNAL [L]</button> <button id="m-help">CONTROLS [H]</button> <button id="m-save">SAVE NOW</button> <button id="m-quit">SAVE AND QUIT TO TITLE</button></p>
+     <h3>SETTINGS</h3>
+     <table>
+       <tr><td>Mouse sensitivity</td><td><input id="s-sens" type="range" min="0.3" max="2.5" step="0.05" value="${settings.sens}"/> <span id="v-sens"></span></td></tr>
+       <tr><td>Invert mouse Y</td><td><input id="s-inv" type="checkbox" ${settings.invertY ? 'checked' : ''}/></td></tr>
+       <tr><td>Field of view (on foot)</td><td><input id="s-fov" type="range" min="45" max="95" step="1" value="${settings.fov}"/> <span id="v-fov"></span></td></tr>
+       <tr><td>Effects volume</td><td><input id="s-vol" type="range" min="0" max="1" step="0.05" value="${settings.volume}"/> <span id="v-vol"></span></td></tr>
+       <tr><td>Radio volume</td><td><input id="s-mus" type="range" min="0" max="1" step="0.05" value="${settings.music}"/> <span id="v-mus"></span></td></tr>
+       <tr><td>Graphics</td><td><button id="s-q">${quality.high ? 'HIGH' : 'LOW'}</button> <span class="muted">F4 toggles too</span></td></tr>
+       <tr><td>First-steps guide</td><td><input id="s-guide" type="checkbox" ${settings.guide ? 'checked' : ''}/></td></tr>
+     </table>`,
+  );
+  const $ = <T extends HTMLElement>(id: string) => el.querySelector<T>('#' + id)!;
+  const show = () => {
+    $('v-sens').textContent = settings.sens.toFixed(2) + 'x';
+    $('v-fov').textContent = settings.fov + '°';
+    $('v-vol').textContent = Math.round(settings.volume * 100) + '%';
+    $('v-mus').textContent = Math.round(settings.music * 100) + '%';
+  };
+  show();
+  const bindRange = (id: string, key: 'sens' | 'fov' | 'volume' | 'music') =>
+    ($<HTMLInputElement>(id).oninput = (e) => {
+      settings[key] = Number((e.target as HTMLInputElement).value);
+      show();
+      saveSettings();
+    });
+  bindRange('s-sens', 'sens');
+  bindRange('s-fov', 'fov');
+  bindRange('s-vol', 'volume');
+  bindRange('s-mus', 'music');
+  $<HTMLInputElement>('s-inv').onchange = (e) => {
+    settings.invertY = (e.target as HTMLInputElement).checked;
+    saveSettings();
+  };
+  $<HTMLInputElement>('s-guide').onchange = (e) => {
+    settings.guide = (e.target as HTMLInputElement).checked;
+    saveSettings();
+  };
+  $('s-q').onclick = () => {
+    quality.toggle();
+    renderer.resize();
+    $('s-q').textContent = quality.high ? 'HIGH' : 'LOW';
+  };
+  $('m-resume').onclick = () => {
+    hud.closePanel();
+    input.lock();
+  };
+  $('m-journal').onclick = () => journal();
+  $('m-help').onclick = () => {
+    hud.closePanel();
+    help();
+  };
+  $('m-save').onclick = () => {
+    ctx.save();
+    hud.toast('GAME SAVED', 'good');
+  };
+  $('m-quit').onclick = async () => {
+    hud.closePanel();
+    await saveGame(SLOT, state, edits).catch(() => {});
+    location.reload();
+  };
+}
+
+function journal() {
+  if (hud.panelOpen) hud.closePanel();
+  input.unlock();
+  const st = state;
+  const sys = ctx.system();
+  const steps = GUIDE.map((g) => `<tr><td>${g.done(st) ? '<span class="good">[x]</span>' : '[ ]'}</td><td style="min-width:230px">${g.text}</td><td class="muted">${g.done(st) ? '' : g.hint}</td></tr>`).join('');
+  const jobs = (st.missions ?? [])
+    .map((m) => {
+      const pr = missionProgress(m, st);
+      return `<tr><td>${m.title}</td><td>${pr.done ? '<span class="good">READY</span>' : `${pr.have}/${m.count}`}</td><td>${m.reward} cr</td><td class="muted">${m.giver}</td></tr>`;
+    })
+    .join('');
+  const disc = Object.values(st.discoveries);
+  const byKind = (k: string) => disc.filter((d) => d.kind === k);
+  const recent = [...disc].sort((a, b) => b.at - a.at).slice(0, 12).map((d) => `<tr><td>${d.kind}</td><td>${d.name}</td><td>${d.value} cr</td></tr>`).join('');
+  const rep = FACTIONS.map((f, i) => `${f.name} ${st.reputation[i] ?? 0}`).join(' · ');
+  const s = st.stats;
+  hud.openPanel(
+    'JOURNAL',
+    `<h3>JOBS</h3>${jobs ? `<table>${jobs}</table>` : '<p class="muted">No jobs. Every station cantina has a job board.</p>'}
+     <h3>FIRST STEPS</h3><table>${steps}</table>
+     <h3>DISCOVERIES</h3><p>${byKind('planet').length} worlds · ${byKind('species').length} species · ${byKind('anomaly').length} anomalies · ${st.visitedSystems.length} systems visited</p>
+     ${recent ? `<table>${recent}</table>` : ''}
+     <h3>RECORD</h3><p>Mined ${s.mined} · placed ${s.placed} · scans ${s.scans} · jumps ${s.jumps} · ships destroyed ${s.kills} (pirates ${s.pirates ?? 0}) · jobs done ${s.jobs ?? 0}</p>
+     <p class="muted">Now in ${sys.name}. Reputation: ${rep}</p>`,
   );
 }
 
@@ -231,7 +336,7 @@ addEventListener('keydown', (e) => {
   if (!state) return;
   if (e.code === 'Escape') {
     if (hud.panelOpen) hud.closePanel();
-    else current?.onEscape?.();
+    else if (!current?.onEscape?.() && !input.locked) menu();
   }
 });
 
@@ -245,6 +350,18 @@ function frame(now: number) {
     return;
   }
   if (input.pressed('KeyH')) help();
+  if (current.name !== 'shipyard') {
+    // P and L are paint and symmetry keys in the shipyard
+    if (input.pressed('KeyP')) (hud.panelOpen ? hud.closePanel() : menu());
+    if (input.pressed('KeyL')) (hud.panelOpen ? hud.closePanel() : journal());
+  }
+  guideTimer += dt;
+  if (guideTimer > 0.5) {
+    guideTimer = 0;
+    for (const g of collectGuide(state)) hud.toast(`DONE: ${g.text.toUpperCase()}  +${GUIDE_REWARD} cr`, 'good', 3500);
+    const next = settings.guide ? nextStep(state) : null;
+    hud.setGuide(next && !hud.panelOpen ? next.text : null, next?.hint);
+  }
   if (input.pressed('KeyM')) hud.toast(audio.toggleMute() ? 'MUTED' : 'SOUND ON');
   if (input.pressed('KeyN')) hud.toast(audio.radioNext());
   if (input.pressed('F4')) {

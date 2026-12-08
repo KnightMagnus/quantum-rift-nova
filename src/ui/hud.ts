@@ -25,6 +25,8 @@ const CSS = `
 #hud .toasts { position:absolute; left:50%; top:max(132px, 25%); transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; }
 #hud .toast { animation: tin .25s steps(4); }
 #hud .center { position:absolute; left:50%; top:40%; transform:translate(-50%,-50%); font-size:28px; letter-spacing:6px; text-align:center; }
+#hud .guide { position:absolute; right:12px; bottom:72px; max-width:320px; white-space:normal; line-height:1.35; font-size:12px; }
+#hud .guide b { color:var(--cyan); font-weight:normal; }
 #hud .warn { color:var(--red); text-shadow:0 0 8px var(--red); }
 @keyframes tin { from { transform:scaleY(0); } to { transform:scaleY(1); } }
 #panel { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); max-width:min(920px,94vw); max-height:88vh; overflow:auto;
@@ -42,6 +44,8 @@ const CSS = `
 #title button { font:inherit; font-size:18px; letter-spacing:3px; padding:10px 22px; margin:8px; background:var(--amber); color:#140a02; border:0; cursor:pointer; box-shadow:4px 4px 0 #6a1fb0; }
 `;
 
+const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
+
 export class Hud {
   readonly root: HTMLDivElement;
   private tl: HTMLDivElement;
@@ -50,6 +54,7 @@ export class Hud {
   private promptEl: HTMLDivElement;
   private toastsEl: HTMLDivElement;
   private centerEl: HTMLDivElement;
+  private guideEl: HTMLDivElement;
   readonly hotbarEl: HTMLDivElement;
   readonly cross: HTMLDivElement;
   readonly panel: HTMLDivElement;
@@ -63,7 +68,7 @@ export class Hud {
     this.root = document.createElement('div');
     this.root.id = 'hud';
     this.root.innerHTML = `<div class="tl box"></div><div class="tr box"></div><div class="bars box"></div><div class="cross"></div>
-      <div class="hotbar"></div><div class="prompt box" style="display:none"></div><div class="toasts"></div><div class="center"></div>`;
+      <div class="hotbar"></div><div class="prompt box" style="display:none"></div><div class="toasts"></div><div class="center"></div><div class="guide box" style="display:none"></div>`;
     document.body.appendChild(this.root);
     const q = (s: string) => this.root.querySelector(s) as HTMLDivElement;
     this.tl = q('.tl');
@@ -74,6 +79,7 @@ export class Hud {
     this.promptEl = q('.prompt');
     this.toastsEl = q('.toasts');
     this.centerEl = q('.center');
+    this.guideEl = q('.guide');
     this.panel = document.createElement('div');
     this.panel.id = 'panel';
     document.body.appendChild(this.panel);
@@ -112,6 +118,12 @@ export class Hud {
     while (this.toastsEl.children.length > 5) this.toastsEl.firstChild!.remove();
     setTimeout(() => t.remove(), ms);
   }
+  /** Bottom-right goal card (first-steps guide). Plain text title + hint; null hides it. */
+  setGuide(title: string | null, hint = '') {
+    const html = title ? `<b>NEXT</b> ${esc(title)}<br><span style="opacity:.7">${esc(hint)}</span>` : '';
+    if (this.guideEl.innerHTML !== html) this.guideEl.innerHTML = html;
+    this.guideEl.style.display = title ? '' : 'none';
+  }
   center(text: string, warn = false) {
     this.centerEl.textContent = text;
     this.centerEl.className = 'center' + (warn ? ' warn' : '');
@@ -142,6 +154,7 @@ export class Hud {
     this.setLeft('');
     this.setRight('');
     this.setBars([]);
+    this.setGuide(null);
     this.prompt(null);
     this.center('');
   }

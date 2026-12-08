@@ -40,6 +40,26 @@ export function wreckSites(p: PlanetParams): WreckSite[] {
 
 const wrap = (d: number, W: number) => d - Math.round(d / W) * W;
 
+/** Voxelise a placed hull: sample each ship block's centre and corners through the hull's tilt. */
+function hullCells(l: { site: WreckSite; obj: THREE.Group; offer: SaleShip }): Set<string> {
+  const out = new Set<string>();
+  const off = l.obj.userData.offset as THREE.Vector3;
+  const q = new THREE.Quaternion().setFromEuler(l.obj.rotation);
+  const v = new THREE.Vector3();
+  const sx = Math.floor(l.site.x),
+    sz = Math.floor(l.site.z);
+  for (const b of l.offer.bp.blocks)
+    for (const [ox, oy, oz] of SAMPLES) {
+      v.set(b.x + ox - off.x, b.y + oy - off.y, b.z + oz - off.z).applyQuaternion(q);
+      const x = Math.floor(l.site.x + v.x) - sx,
+        y = Math.floor(l.site.y + 0.6 + v.y),
+        z = Math.floor(l.site.z + v.z) - sz;
+      out.add(`${x},${y},${z}`);
+    }
+  return out;
+}
+const SAMPLES: [number, number, number][] = [[0, 0, 0], [0.3, 0.3, 0.3], [-0.3, 0.3, -0.3], [0.3, -0.3, -0.3], [-0.3, -0.3, 0.3]];
+
 export interface Salvage {
   credits: number;
   fuelCells: number;
@@ -57,6 +77,8 @@ interface Live {
   beam: THREE.Mesh;
   offer: SaleShip;
   settled: boolean;
+  /** solid cells of the hull, keyed `dx,y,dz` relative to floor(site.x), floor(site.z) */
+  cells: Set<string> | null;
 }
 
 export class Wrecks {
@@ -92,7 +114,7 @@ export class Wrecks {
         obj.rotation.set(r.range(-0.25, 0.25), r.range(0, Math.PI * 2), r.range(-0.35, 0.35));
         const beam = new THREE.Mesh(this.beamGeo, this.beamMat);
         this.group.add(obj, beam);
-        l = { site: s, obj, beam, offer, settled: false };
+        l = { site: s, obj, beam, offer, settled: false, cells: null };
         this.live.set(s.id, l);
       }
       if (!l) continue;
@@ -104,19 +126,31 @@ export class Wrecks {
       const wx = px + dx,
         wz = pz + dz;
       if (!l.settled) {
+        // the generator height is right unless the ground was edited; groundAt can refine it
         const g = groundAt(s.x, s.z);
-        if (g > 0) {
-          l.site.y = g;
-          l.settled = true;
-        }
+        if (g > 0) l.site.y = g;
+        l.settled = true;
       }
       l.obj.position.set(wx, l.site.y + 0.6, wz);
+      if (l.settled && !l.cells) l.cells = hullCells(l);
       l.beam.position.set(wx, l.site.y + 36, wz);
       l.beam.visible = d > 12;
       // the beacon pulses in hard steps
       l.beam.scale.set(1, 1, 1);
       this.beamMat.opacity = Math.floor(time * 2) % 2 ? 0.55 : 0.35;
     }
+  }
+
+  /** Is this world cell part of a wreck's hull? The player collides with it like terrain. */
+  solidAt(bx: number, by: number, bz: number): boolean {
+    for (const l of this.live.values()) {
+      if (!l.cells) continue;
+      const dx = Math.round(wrap(bx - Math.floor(l.site.x), this.W)),
+        dz = Math.round(wrap(bz - Math.floor(l.site.z), this.W));
+      if (Math.abs(dx) > 24 || Math.abs(dz) > 24) continue;
+      if (l.cells.has(`${dx},${by},${dz}`)) return true;
+    }
+    return false;
   }
 
   /** The wreck the player is standing at, if any. */

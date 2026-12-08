@@ -15,6 +15,8 @@ export interface Discovery {
   value: number;
 }
 
+import type { Mission } from '../economy/missions';
+
 export interface GameState {
   version: 1;
   galaxySeed: number;
@@ -35,7 +37,13 @@ export interface GameState {
   visitedSystems: number[];
   market: Record<string, Record<string, number>>; // stationKey -> commodity -> stock delta (player trading moves prices)
   location: Location;
-  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number };
+  stats: { mined: number; placed: number; jumps: number; scans: number; kills: number; pirates?: number; jobs?: number };
+  /** Accepted cantina jobs (economy/missions.ts). */
+  missions?: Mission[];
+  /** One-off milestones (boarded, orbit, docked...) for the first-steps guide. */
+  flags?: Record<string, boolean>;
+  /** First-steps guide ids already rewarded. */
+  guidePaid?: string[];
   /** Build-menu picks, most recent first (front of the hotbar). */
   hotbarPins?: number[];
   /** Player names for bases, keyed by BaseInfo.id (worldKey|x,y,z). The bases themselves live in the edit store. */

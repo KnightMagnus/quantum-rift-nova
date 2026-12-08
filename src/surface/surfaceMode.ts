@@ -1,3 +1,5 @@
+import { settings } from '../core/settings';
+import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
 import { VoxelWorld } from '../world/world';
@@ -21,6 +23,7 @@ import { isToggleable } from '../core/blocks';
 import { StationLife } from '../station/stationLife';
 import { ScanPulse, SCAN_COOLDOWN } from './scanPulse';
 import { Wrecks, salvageFor, type WreckSite } from './wrecks';
+import { offersFor, startMission, missionProgress, canTurnIn, cargoNote, MAX_MISSIONS, MissionTracker } from '../economy/missions';
 import { ITEM } from '../core/state';
 import type { SaleShip } from '../ship/forSale';
 import { stationLayout, type Kiosk } from '../station/stationGen';
@@ -77,6 +80,7 @@ export class SurfaceMode implements Mode {
   private pulse: ScanPulse | null = null;
   private pulseCd = 0;
   private wrecks: Wrecks | null = null;
+  private jobs = new MissionTracker();
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
@@ -129,6 +133,7 @@ export class SurfaceMode implements Mode {
     this.scene = new THREE.Scene();
     this.kind = args.kind;
     this.index = args.kind === 'body' ? args.body : args.station;
+    if (args.kind === 'station') setFlag(ctx.state, 'docked');
     this.arrival = args.arrival;
     this.phase = 'loading';
     this.loadTimer = 0;
@@ -165,6 +170,7 @@ export class SurfaceMode implements Mode {
       const st = ctx.state;
       this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
       this.scene.add(this.wrecks.group);
+      this.player.extraSolid = (x, y, z) => this.wrecks?.solidAt(x, y, z) ?? false;
     }
     try {
       this.player.thirdPerson = localStorage.getItem(TP_KEY) === '1';
@@ -179,6 +185,7 @@ export class SurfaceMode implements Mode {
     };
     this.player.onPlace = (id, x, y, z) => {
       if (id !== B.BASE_COMPUTER) return;
+      setFlag(this.ctx.state, 'base');
       this.basesDirty = true;
       const w = this.world!;
       const bid = `${w.key}|${w.wrapB(x)},${y},${w.wrapB(z)}`;
@@ -339,6 +346,7 @@ export class SurfaceMode implements Mode {
     this.ctx.fx.glitch = 0;
     worldUniforms.uDaylight.value = 1;
     worldUniforms.uHasSun.value = 1;
+    worldUniforms.uCloudCover.value = 0;
   }
 
   onEscape(): boolean {
@@ -570,6 +578,7 @@ export class SurfaceMode implements Mode {
       if ((inv[B.LUMITE] ?? 0) > 0) {
         inv[B.LUMITE]--;
         if (!inv[B.LUMITE]) delete inv[B.LUMITE];
+        setFlag(ctx.state, 'recharge');
         suit.shield = Math.min(1, suit.shield + 0.5);
         suit.energy = Math.min(1, suit.energy + 0.35);
         audio.play('levelup');
@@ -738,21 +747,95 @@ export class SurfaceMode implements Mode {
 
   private openCantina() {
     const ctx = this.ctx;
+    const st = ctx.state;
     const sys = ctx.system();
     const fac = FACTIONS[sys.faction];
     const tips = cantinaTips(sys.name, sys.bodies.map((b) => b.name), fac?.name ?? 'the locals');
-    const tip = tips[Math.floor(ctx.state.time / 30) % tips.length];
+    const tip = tips[Math.floor(st.time / 30) % tips.length];
+    const mine = st.missions ?? [];
+    const taken = new Set(mine.map((m) => m.id));
+    const offers = offersFor(sys, this.index, st.time).filter((m) => !taken.has(m.id));
+    const freeSlots = () => cargoCapacity((this.stats ?? shipStats(st.ship)).cargo) - cargoUsed(st.inventory);
+    const activeRows = mine
+      .map((m, i) => {
+        const pr = missionProgress(m, st);
+        const here = canTurnIn(m, sys.id, this.index);
+        const where = m.system !== sys.id ? 'posted in another system' : m.kind === 'deliver' && !here ? `hand in at ${sys.stations[m.targetStation!]?.name}` : '';
+        return `<tr><td>${m.title}<br><span class="muted">${m.giver} · ${pr.have}/${m.count}${where ? ' · ' + where : ''}</span></td><td style="white-space:nowrap">${m.reward} cr</td>
+          <td><button data-done="${i}" ${pr.done && here ? '' : 'disabled'}>HAND IN</button> <button data-drop="${i}">DROP</button></td></tr>`;
+      })
+      .join('');
+    const offerRows = offers
+      .map((m, i) => {
+        const full = mine.length >= MAX_MISSIONS;
+        const noRoom = m.kind === 'deliver' && freeSlots() < m.count;
+        return `<tr><td>${m.title}${cargoNote(m) ? `<br><span class="muted">${cargoNote(m)}</span>` : ''}</td><td style="white-space:nowrap">${m.reward} cr</td>
+          <td><button data-take="${i}" ${full || noRoom ? 'disabled' : ''}>${noRoom ? 'NO CARGO ROOM' : 'ACCEPT'}</button></td></tr>`;
+      })
+      .join('');
+    ctx.input.unlock();
     const el = ctx.hud.openPanel(
       'CANTINA',
       `<p class="muted">Low light, loud music, somebody's drone serving drinks.</p><p>"${tip}"</p>` +
-        `<button id="round" ${ctx.state.credits < 25 ? 'disabled' : ''}>BUY A ROUND (25 cr): +REPUTATION WITH ${(fac?.name ?? 'LOCALS').toUpperCase()}</button>`,
+        `<h3>JOB BOARD</h3>${offerRows ? `<table>${offerRows}</table>` : '<p class="muted">Nothing posted right now. The board changes every ten minutes.</p>'}` +
+        (mine.length ? `<h3>YOUR JOBS (${mine.length}/${MAX_MISSIONS})</h3><table>${activeRows}</table>` : '') +
+        `<p><button id="round" ${st.credits < 25 ? 'disabled' : ''}>BUY A ROUND (25 cr): +REPUTATION WITH ${(fac?.name ?? 'LOCALS').toUpperCase()}</button></p>`,
     );
+    el.querySelectorAll<HTMLButtonElement>('[data-take]').forEach((b) => {
+      b.onclick = () => {
+        const m = offers[Number(b.dataset.take)];
+        if ((st.missions ?? []).length >= MAX_MISSIONS) return;
+        if (m.kind === 'deliver') {
+          if (freeSlots() < m.count) return;
+          st.inventory[m.item!] = (st.inventory[m.item!] ?? 0) + m.count;
+        }
+        st.missions = [...(st.missions ?? []), startMission(m, st)];
+        audio.play('accept');
+        ctx.hud.toast(`JOB ACCEPTED: ${m.title.toUpperCase()}`, 'good', 3500);
+        ctx.save();
+        this.openCantina();
+      };
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-done]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.done);
+        const m = mine[i];
+        if (!missionProgress(m, st).done || !canTurnIn(m, sys.id, this.index)) return;
+        if (m.kind === 'deliver' || m.kind === 'gather') {
+          st.inventory[m.item!] -= m.count;
+          if (st.inventory[m.item!] <= 0) delete st.inventory[m.item!];
+        }
+        st.credits += m.reward;
+        const rep = st.reputation;
+        rep[sys.faction] = Math.min(100, (rep[sys.faction] ?? 0) + m.rep);
+        st.missions = mine.filter((_, k) => k !== i);
+        st.stats.jobs = (st.stats.jobs ?? 0) + 1;
+        audio.play('levelup');
+        ctx.hud.toast(`JOB DONE  +${m.reward} cr  ·  REPUTATION ${rep[sys.faction]}`, 'good', 4000);
+        ctx.save();
+        this.openCantina();
+      };
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-drop]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.drop);
+        const m = mine[i];
+        // a dropped delivery goes back to the client
+        if (m.kind === 'deliver') {
+          st.inventory[m.item!] = Math.max(0, (st.inventory[m.item!] ?? 0) - m.count);
+          if (!st.inventory[m.item!]) delete st.inventory[m.item!];
+        }
+        st.missions = mine.filter((_, k) => k !== i);
+        ctx.hud.toast(m.kind === 'deliver' ? 'JOB DROPPED. THE CARGO WAS RETURNED.' : 'JOB DROPPED', 'warn');
+        this.openCantina();
+      };
+    });
     const b = el.querySelector<HTMLButtonElement>('#round');
     if (b)
       b.onclick = () => {
-        if (ctx.state.credits < 25) return;
-        ctx.state.credits -= 25;
-        const rep = ctx.state.reputation;
+        if (st.credits < 25) return;
+        st.credits -= 25;
+        const rep = st.reputation;
         rep[sys.faction] = Math.min(100, (rep[sys.faction] ?? 0) + 2);
         audio.play('accept');
         ctx.hud.toast(`${(fac?.name ?? 'THE LOCALS').toUpperCase()} REMEMBER THE ROUND. REPUTATION ${rep[sys.faction]}`, 'good');
@@ -939,8 +1022,8 @@ export class SurfaceMode implements Mode {
       return;
     }
     if (control && inp.locked) {
-      this.shipYaw -= inp.mouseDX * 0.0022 * (st.atmoTurnRate || st.turnRate);
-      this.shipPitch = Math.max(-1.2, Math.min(1.2, this.shipPitch - inp.mouseDY * 0.0022 * (st.atmoTurnRate || st.turnRate)));
+      this.shipYaw -= inp.mouseDX * 0.0022 * settings.sens * (st.atmoTurnRate || st.turnRate);
+      this.shipPitch = Math.max(-1.2, Math.min(1.2, this.shipPitch - inp.mouseDY * 0.0022 * settings.sens * (settings.invertY ? -1 : 1) * (st.atmoTurnRate || st.turnRate)));
     }
     if (control) {
       if (inp.down('KeyW')) this.throttle = Math.min(1, this.throttle + dt * 0.8);
@@ -1034,6 +1117,7 @@ export class SurfaceMode implements Mode {
         } else {
           prompt = '[E] Board ship';
           if (E) {
+            setFlag(ctx.state, 'boarded');
             this.inShip = true;
             this.shipParked = false;
             this.throttle = 0;
@@ -1162,6 +1246,7 @@ export class SurfaceMode implements Mode {
       return;
     }
     this.pulseCd = SCAN_COOLDOWN;
+    setFlag(ctx.state, 'pulse');
     audio.play('scan');
     const res = this.pulse.fire(this.world, this.player.pos);
     const parts = Object.entries(res.counts)
@@ -1233,6 +1318,9 @@ export class SurfaceMode implements Mode {
       lines.push(`SIGNAL ${arrow} ${Math.round(sig.dist)} m  (crashed ship)`);
     }
     if (this.base && !this.inShip) lines.push(`BASE ${this.baseName(this.base).toUpperCase()}${this.pressurised ? '  ·  PRESSURISED' : '  ·  UNSEALED'}`);
+    const job = this.jobs.line(ctx.state);
+    if (job) lines.push(job);
+    for (const t of this.jobs.check(ctx.state)) ctx.hud.toast(`JOB READY: ${t.toUpperCase()}. HAND IT IN AT A CANTINA.`, 'good', 4500);
     ctx.hud.setLeft(lines.join('\n'));
     const w = this.weather;
     const right = [

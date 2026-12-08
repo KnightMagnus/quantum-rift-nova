@@ -63,6 +63,10 @@ A planet's flat world wraps on both axes (`wrapChunks * 16` blocks). The space-v
 - `station/stationGen.ts`: `StationParams`, `StationGen` (voxel source for station interiors), `stationParams(info, sys)`, `stationLayout(params)` (spawn, pad, terminals, shipyard console positions, visitor pads, kiosks, crowd walkways). Grid column 0 is always the hangar: one hall `HANGAR_W` blocks wide running the full length of the station. Station world edits are keyed with an `:h2` suffix since this layout.
 - `station/stationLife.ts`: `StationLife` runs the hangar crowd, kiosk vendors and visiting ships (arrive, land, park for sale, lift off, leave). Cosmetic and rebuilt each visit.
 - `surface/wrecks.ts`: `wreckSites(planet)` (seeded crash sites on dry land), `salvageFor(site)`, and `Wrecks`, which spawns hulls and beacons near the player. A site's outcome is saved in `GameState.sites[id]`.
+- `economy/missions.ts`: `offersFor(system, station, time)` (seeded job board, new every 600 s), `startMission` (records the counter a job is measured from), `missionProgress`, `canTurnIn`, `MissionTracker` (HUD line and ready toasts). Accepted jobs live in `GameState.missions`.
+- `core/guide.ts`: first-steps goals checked against the save (`GameState.flags`, stats, discoveries); `collectGuide` pays each once.
+- `core/settings.ts`: per-machine settings in localStorage (sensitivity, invert Y, FOV, volumes, guide).
+- Cloud shadows: `CLOUD_GLSL` in `world/voxelMaterial.ts` is the one cloud density field; the sky's cloud deck and the voxel shader both use it, so shadows line up with the clouds.
 - `surface/scanPulse.ts`: `ScanPulse.fire(world, origin)` finds ore clusters in a radius and pins markers on them.
 - `ship/forSale.ts`: `saleShip(seed)` (seeded premade hull with livery and price), `tradeInValue`, `swapPrice`.
 - `actors/humanoid.ts`: `buildHumanoid(look)` returns a blocky figure with a walk cycle; `ASTRONAUT` is the player's suit, `crowdLook(seed)` for NPCs.

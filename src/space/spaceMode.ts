@@ -1,3 +1,5 @@
+import { MissionTracker } from '../economy/missions';
+import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
 import { audio } from '../core/audio';
@@ -38,6 +40,7 @@ const _q = new THREE.Quaternion();
 const _m = new THREE.Matrix4();
 
 export class SpaceMode implements Mode {
+  private jobs = new MissionTracker();
   readonly name = 'space' as const;
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(70, 1, 0.5, 90000);
@@ -98,6 +101,7 @@ export class SpaceMode implements Mode {
   enter(args: ModeArgs): void {
     if (args.mode !== 'space') return;
     const ctx = this.ctx;
+    if (args.from === 'body') setFlag(ctx.state, 'orbit');
     const sys = ctx.system();
     if (!this.view || this.view.sys.id !== sys.id || this.view.sys.seed !== sys.seed) {
       this.view?.dispose();
@@ -540,6 +544,7 @@ export class SpaceMode implements Mode {
       if (n.obj.position.distanceTo(this.ship.position) < 2500) audio.play('explode', 0.8);
       if (byPlayer) {
         st.stats.kills++;
+        if (n.role === 'pirate') st.stats.pirates = (st.stats.pirates ?? 0) + 1;
         const reward = Math.round(n.cargoValue * (n.role === 'pirate' ? 1 + sys.danger : 0.6));
         st.credits += reward;
         let loot = '';
@@ -1165,6 +1170,7 @@ export class SpaceMode implements Mode {
     const modeLabel = st.shipFuel <= 0 ? 'LIMP' : mode === 'pulse' ? 'PULSE' : mode === 'spooling' ? `SPOOL ${Math.round(this.flight.pulseCharge * 100)}%` : mode === 'boost' ? 'BOOST' : 'THRUST';
     const fmtD = (d: number) => (d >= 10000 ? (d / 1000).toFixed(1) + 'k' : Math.round(d).toString()) + 'u';
     const cap = cargoCapacity(this.stats.cargo);
+    for (const t of this.jobs.check(st)) ctx.hud.toast(`JOB READY: ${t.toUpperCase()}. HAND IT IN AT A CANTINA.`, 'good', 4500);
     ctx.hud.setLeft(
       [
         `${sys.name.toUpperCase()}  ${this.starText(sys)}`,
@@ -1172,6 +1178,7 @@ export class SpaceMode implements Mode {
         `SPD ${Math.round(this.flight.speed()).toString().padStart(4)} u/s   ${modeLabel}${!blockReason || mode === 'pulse' ? '' : '  [' + blockReason + ']'}`,
         `CR ${Math.floor(st.credits)}   CARGO ${cargoUsed(st.inventory)}/${cap}   WARP ${st.warpCells}`,
         `W/S THR  SHIFT BOOST  TAB PULSE  T TARGET  G MAP  X DROP  RMB MINE`,
+        ...(this.jobs.line(st) ? [this.jobs.line(st)!] : []),
       ].join('\n'),
     );
     // target panel

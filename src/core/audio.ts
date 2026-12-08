@@ -175,6 +175,14 @@ class AudioSys {
     a.play().catch(() => {});
   }
 
+  /** Apply new volumes from the settings menu. */
+  setVolumes(fx: number, music: number) {
+    this.volume = fx;
+    this.musicVolume = music;
+    if (this.master && !this.muted) this.master.gain.value = fx;
+    if (this.music) this.music.volume = music;
+  }
+
   toggleMute() {
     this.muted = !this.muted;
     if (this.master) this.master.gain.value = this.muted ? 0 : this.volume;

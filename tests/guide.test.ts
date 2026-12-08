@@ -1,0 +1,28 @@
+import { describe, it, expect } from 'vitest';
+import { GUIDE, GUIDE_REWARD, nextStep, collectGuide, setFlag } from '../src/core/guide';
+import type { GameState } from '../src/core/state';
+
+const fresh = (): GameState =>
+  ({ credits: 0, inventory: {}, discoveries: {}, stats: { mined: 0, placed: 0, jumps: 0, scans: 0, kills: 0 }, reputation: [0, 0, 0, 0] }) as unknown as GameState;
+
+describe('first-steps guide', () => {
+  it('starts at the first step and pays each step once', () => {
+    const st = fresh();
+    expect(nextStep(st)?.id).toBe(GUIDE[0].id);
+    st.stats.mined = 12;
+    setFlag(st, 'boarded');
+    const paid = collectGuide(st).map((g) => g.id);
+    expect(paid).toEqual(['mine', 'board']);
+    expect(st.credits).toBe(GUIDE_REWARD * 2);
+    expect(collectGuide(st)).toEqual([]);
+  });
+  it('is complete when every step is done', () => {
+    const st = fresh();
+    st.discoveries['x'] = { kind: 'species', name: 'x', at: 0, value: 1 };
+    st.stats.mined = 10;
+    st.stats.jumps = 1;
+    st.stats.jobs = 1;
+    for (const f of ['pulse', 'recharge', 'base', 'boarded', 'orbit', 'docked']) setFlag(st, f);
+    expect(nextStep(st)).toBeNull();
+  });
+});
