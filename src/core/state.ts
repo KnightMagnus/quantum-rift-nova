@@ -1,3 +1,4 @@
+import type { CorvetteState } from '../ship/corvette';
 import type { ShipBlueprint } from '../ship/types';
 
 // Everything that gets saved. World edits are stored separately (save/edits.ts).
@@ -46,6 +47,8 @@ export interface GameState {
   grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
   /** Owns a planet rover (deployed with Y). */
   rover?: boolean;
+  /** Owned corvette (a ship you can walk around in). It is the active ship while st.ship is its blueprint. */
+  corvette?: CorvetteState;
   /** Owned capital ship: name, the system it is parked in and where. It follows you on every warp. */
   carrier?: { name: string; seed: number; system: number; pos: [number, number, number]; yaw: number };
   /** Final system of a plotted multi-jump route, if one is active. */

@@ -15,6 +15,7 @@ export type ModeName = 'surface' | 'space' | 'galaxy' | 'shipyard';
 export type ModeArgs =
   | { mode: 'surface'; kind: 'body'; body: number; arrival: 'entry' | 'load'; /** 0..1 coords on the planet sphere where the ship came in */ u?: number; v?: number }
   | { mode: 'surface'; kind: 'station'; station: number; arrival: 'dock' | 'load' }
+  | { mode: 'surface'; kind: 'ship'; arrival: 'helm' } // walking around inside your corvette
   | { mode: 'space'; from: 'body'; body: number } // leaving a planet's atmosphere
   | { mode: 'space'; from: 'station'; station: number } // undocking
   | { mode: 'space'; from: 'warp'; fromSystem: number } // arriving from a warp jump

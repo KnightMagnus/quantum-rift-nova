@@ -37,6 +37,7 @@ import { cargoCapacity, cargoUsed, TG } from '../economy/goods';
 import { esc } from '../ui/hud';
 import { cropGrowth } from './crops';
 import { Meteors } from './meteors';
+import { corvetteParams, corvetteKey, corvetteLayout, corvetteBlueprint, MODULES, MAX_MODULES, CORVETTE_PRICE, STARTER_MODULES, corvetteActive, type CorvetteModule } from '../ship/corvette';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -124,6 +125,8 @@ export class SurfaceMode implements Mode {
   private graveMesh: THREE.Mesh | null = null;
   private wayMesh: THREE.Mesh | null = null;
   private meteors: Meteors | null = null;
+  private helm: [number, number, number] | null = null;
+  private bay: [number, number, number] | null = null;
   private binoOn = false;
   private binoEl: HTMLDivElement | null = null;
   private binoTick = 0;
@@ -131,7 +134,7 @@ export class SurfaceMode implements Mode {
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
-  private kind: 'body' | 'station' = 'body';
+  private kind: 'body' | 'station' | 'ship' = 'body';
   private index = 0; // body or station index
   private planet: PlanetParams | null = null;
   private stationP: StationParams | null = null;
@@ -180,7 +183,7 @@ export class SurfaceMode implements Mode {
     const sys = ctx.system();
     this.scene = new THREE.Scene();
     this.kind = args.kind;
-    this.index = args.kind === 'body' ? args.body : args.station;
+    this.index = args.kind === 'body' ? args.body : args.kind === 'station' ? args.station : -1;
     if (args.kind === 'station') setFlag(ctx.state, 'docked');
     this.arrival = args.arrival;
     this.phase = 'loading';
@@ -195,6 +198,14 @@ export class SurfaceMode implements Mode {
       this.world = new VoxelWorld(body.params, key, ctx.edits, 7);
       this.terrain = new TerrainGen(body.params);
       worldUniforms.uCurve.value = body.params.special === 'ringworld' ? 0.0004 : 0.9 / (body.params.wrapChunks * 16);
+    } else if (args.kind === 'ship') {
+      const c = ctx.state.corvette!;
+      this.stationP = corvetteParams(c);
+      this.planet = null;
+      this.terrain = null;
+      key = corvetteKey(c);
+      this.world = new VoxelWorld(this.stationP, key, ctx.edits, 3);
+      worldUniforms.uCurve.value = 0;
     } else {
       const info = sys.stations[args.station];
       this.stationP = stationParamsFor(info, sys);
@@ -333,6 +344,17 @@ export class SurfaceMode implements Mode {
         this.shipPos.set(s[0] + 3, 0, s[1]);
         this.shipParked = true;
       }
+    } else if (args.kind === 'ship') {
+      // inside your own ship: no parked ship mesh, spawn on the bridge
+      const L = corvetteLayout(ctx.state.corvette!);
+      this.spawnX = L.spawn[0];
+      this.spawnZ = L.spawn[2];
+      this.player.pos.set(L.spawn[0], L.spawn[1], L.spawn[2]);
+      this.shipPos.set(0, -999, 0);
+      this.shipParked = true;
+      this.shipObj.visible = false;
+      this.helm = L.helm;
+      this.bay = L.bay;
     } else {
       const layout = stationLayoutFor(this.stationP!);
       const useSaved = args.arrival === 'load' && loc.mode === 'station' && loc.station === args.station;
@@ -364,7 +386,7 @@ export class SurfaceMode implements Mode {
     ctx.hud.showCross(true);
     ctx.hud.showHotbar(true);
     this.hotbarDirty = true;
-    audio.setAmbient(this.kind === 'station' ? 'station' : null);
+    audio.setAmbient(this.kind !== 'body' ? 'station' : null);
     ctx.input.lock();
   }
 
@@ -483,7 +505,7 @@ export class SurfaceMode implements Mode {
       this.loadTimer += dt;
       const x = this.inShip ? this.shipPos.x : this.spawnX,
         z = this.inShip ? this.shipPos.z : this.spawnZ;
-      ctx.hud.center(this.arrival === 'entry' ? 'ENTERING ATMOSPHERE' : this.kind === 'station' ? 'DOCKING...' : 'LANDING...');
+      ctx.hud.center(this.arrival === 'entry' ? 'ENTERING ATMOSPHERE' : this.kind === 'ship' ? '' : this.kind === 'station' ? 'DOCKING...' : 'LANDING...');
       const ready = world.isMeshedAt(x, z) && world.isLoadedAt(this.shipPos.x, this.shipPos.z);
       if (this.inShip) {
         // entry: keep the ship gliding while terrain streams in
@@ -492,7 +514,7 @@ export class SurfaceMode implements Mode {
       }
       if (ready || this.loadTimer > 20) {
         if (!this.inShip) {
-          const keep = player.pos.y > 1 && (this.kind === 'station' || this.arrival === 'load') && !world.solidAt(player.pos.x, player.pos.y + 0.5, player.pos.z);
+          const keep = player.pos.y > 1 && (this.kind !== 'body' || this.arrival === 'load') && !world.solidAt(player.pos.x, player.pos.y + 0.5, player.pos.z);
           if (!keep && this.kind === 'station') {
             // saved spot is inside a wall (older layout): start at the hangar spawn instead
             const sp = stationLayoutFor(this.stationP!).spawn;
@@ -801,11 +823,108 @@ export class SurfaceMode implements Mode {
       'SHIP BROKER',
       `<p class="muted">Every ship parked on a pad is for sale while it sits here. Your ${ctx.state.ship.name || 'ship'} goes in part exchange for <span class="cy">${tradeInValue(ctx.state.ship)} cr</span>. Credits: ${ctx.state.credits}.</p>` +
         (rows ? `<table><tr><th>Ship</th><th>Price</th><th>You pay</th><th></th></tr>${rows}</table>` : '<p>No ships on the pads right now. Traffic comes and goes; check back soon.</p>') +
+        this.corvetteOffer() +
         this.carrierOffer(),
     );
     el.querySelectorAll<HTMLButtonElement>('button[data-buy]').forEach((b) => (b.onclick = () => this.buyShip(list[Number(b.dataset.buy)])));
+    const vb = el.querySelector<HTMLButtonElement>('#buy-corvette');
+    if (vb) vb.onclick = () => this.buyCorvette();
     const cb = el.querySelector<HTMLButtonElement>('#buy-carrier');
     if (cb) cb.onclick = () => this.buyCarrier();
+  }
+
+  private corvetteOffer(): string {
+    const st = this.ctx.state;
+    const trade = tradeInValue(st.ship);
+    if (corvetteActive(st.ship, st.corvette)) return `<h3>CORVETTE</h3><p class="muted">You are flying the <b>${esc(st.corvette!.name)}</b>. In space, press I to leave the helm and walk around inside. Change its modules at the module bay terminal on its bridge.</p>`;
+    if (st.corvette) {
+      return `<h3>CORVETTE</h3><p>Your <b>${esc(st.corvette.name)}</b> is in storage here. Switch back to it, and your current ship goes for <span class="cy">${trade} cr</span>.</p><p><button id="buy-corvette">FLY THE CORVETTE</button></p>`;
+    }
+    const net = CORVETTE_PRICE - trade;
+    const can = st.credits >= net;
+    return (
+      `<h3>CORVETTE</h3><p>A ship big enough to walk around in: a bridge, an engine room and room for ${MAX_MODULES} modules (cargo, fuel, shields, guns, quarters, a survey lab or a warp core). It comes with crew quarters and a cargo hold. In space, press I to leave the helm and walk its decks.</p>` +
+      `<p><b>${CORVETTE_PRICE.toLocaleString()} cr</b>, you pay <b class="${can ? 'good' : 'bad'}">${net.toLocaleString()} cr</b> after trading in your ship.  <button id="buy-corvette" ${can ? '' : 'disabled'}>BUY CORVETTE</button></p>`
+    );
+  }
+
+  private buyCorvette() {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const trade = tradeInValue(st.ship);
+    if (!st.corvette) {
+      if (st.credits < CORVETTE_PRICE - trade) return;
+      st.credits -= CORVETTE_PRICE - trade;
+      const seed = hash32('corvette', st.galaxySeed, Math.floor(st.time));
+      st.corvette = { name: `${Names.generic(seed)} Wren`, seed, modules: [...STARTER_MODULES] };
+    } else st.credits += trade;
+    st.ship = corvetteBlueprint(st.corvette);
+    st.shipFuel = Math.min(st.shipFuel, shipStats(st.ship).fuelCap);
+    audio.play('levelup');
+    ctx.hud.closePanel();
+    ctx.hud.toast(`NOW FLYING THE ${st.corvette.name.toUpperCase()} · in space, press I to walk inside`, 'good', 6000);
+    ctx.save();
+    // redraw the ship on the pad
+    this.shipObj?.removeFromParent();
+    this.shipObj = buildShipMesh(st.ship, { curved: false });
+    this.scene.add(this.shipObj);
+    this.stats = shipStats(st.ship);
+  }
+
+  /** Module bay terminal on the corvette bridge: add and remove modules. */
+  private openModuleBay(msg = '') {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const c = st.corvette!;
+    ctx.input.unlock();
+    const rows = c.modules
+      .map((m, i) => `<tr><td>${i + 1}. ${MODULES[m].name}</td><td class="muted">${MODULES[m].desc}</td><td><button data-rm="${i}">REMOVE (+${Math.round(MODULES[m].price / 2)} cr)</button></td></tr>`)
+      .join('');
+    const full = c.modules.length >= MAX_MODULES;
+    const shop = (Object.keys(MODULES) as CorvetteModule[])
+      .map((k) => `<tr><td>${MODULES[k].name}</td><td class="muted">${MODULES[k].desc}</td><td><button data-add="${k}" ${full || st.credits < MODULES[k].price ? 'disabled' : ''}>ADD ${MODULES[k].price} cr</button></td></tr>`)
+      .join('');
+    const s = shipStats(st.ship);
+    const el = ctx.hud.openPanel(
+      'MODULE BAY',
+      `<p class="good">${msg}</p><p>${esc(c.name)} · ${c.modules.length}/${MAX_MODULES} modules · cargo ${s.cargo} · fuel ${s.fuelCap} · shield ${s.shield} · guns ${s.firepower} · warp ${s.warpRange.toFixed(1)} ly · speed ${s.topSpeed}</p>` +
+        `<h3>FITTED</h3><table>${rows || '<tr><td class="muted">nothing fitted</td></tr>'}</table><h3>ADD A MODULE</h3><table>${shop}</table>` +
+        `<p class="muted">New modules go in behind the last one. Each change rebuilds the decks and puts you back on the bridge.</p>`,
+    );
+    el.querySelectorAll<HTMLButtonElement>('button[data-rm]').forEach(
+      (b) =>
+        (b.onclick = () => {
+          const i = Number(b.dataset.rm);
+          const next = c.modules.filter((_, j) => j !== i);
+          const ns = shipStats(corvetteBlueprint({ ...c, modules: next }));
+          if (cargoUsed(st.inventory) > cargoCapacity(ns.cargo)) return this.openModuleBay('Empty some cargo first: the hold would be too small.');
+          st.credits += Math.round(MODULES[c.modules[i]].price / 2);
+          this.refitCorvette(next);
+        }),
+    );
+    el.querySelectorAll<HTMLButtonElement>('button[data-add]').forEach(
+      (b) =>
+        (b.onclick = () => {
+          const k = b.dataset.add as CorvetteModule;
+          if (c.modules.length >= MAX_MODULES || st.credits < MODULES[k].price) return;
+          st.credits -= MODULES[k].price;
+          this.refitCorvette([...c.modules, k]);
+        }),
+    );
+  }
+
+  private refitCorvette(modules: CorvetteModule[]) {
+    const ctx = this.ctx;
+    const st = ctx.state;
+    st.corvette!.modules = modules;
+    st.ship = corvetteBlueprint(st.corvette!);
+    st.shipFuel = Math.min(st.shipFuel, shipStats(st.ship).fuelCap);
+    audio.play('complete');
+    ctx.hud.closePanel();
+    ctx.hud.toast('REFIT COMPLETE · the decks have been rebuilt', 'good');
+    ctx.save();
+    // rebuild the interior around the new module list
+    ctx.switchMode({ mode: 'surface', kind: 'ship', arrival: 'helm' });
   }
 
   private carrierOffer(): string {
@@ -1216,7 +1335,7 @@ export class SurfaceMode implements Mode {
   // ---------- ship ----------
   private settleShip() {
     const w = this.world!;
-    if (this.kind === 'station') return;
+    if (this.kind !== 'body') return;
     const y = w.surfaceY(this.shipPos.x, this.shipPos.z);
     if (y > 0) this.shipPos.y = y + 1;
     else if (this.shipPos.y <= 0) this.shipPos.y = 60;
@@ -1346,7 +1465,18 @@ export class SurfaceMode implements Mode {
         dy = this.shipPos.y - p.pos.y;
       const near = Math.hypot(dx, dz) < 4.5 && Math.abs(dy) < 4;
       const look = p.lookHit;
-      if (this.driving && this.rover) {
+      const nearPt = (q: [number, number, number] | null, r: number) => !!q && Math.hypot(p.pos.x - q[0], p.pos.z - q[2]) < r && Math.abs(p.pos.y - q[1]) < 2;
+      if (this.kind === 'ship' && nearPt(this.helm, 1.8)) {
+        prompt = '[E] Take the helm';
+        if (E) {
+          audio.play('click');
+          ctx.switchMode({ mode: 'space', from: 'load' });
+          return;
+        }
+      } else if (this.kind === 'ship' && nearPt(this.bay, 2.2)) {
+        prompt = '[E] Module bay';
+        if (E) this.openModuleBay();
+      } else if (this.driving && this.rover) {
         prompt = `[E] Get out  ·  ${Math.round(Math.abs(this.rover.speed))} m/s`;
         if (E) this.leaveRover();
         // checked before boarding: you often fall beside the ship, and E there must pick the items up
@@ -1862,7 +1992,7 @@ export class SurfaceMode implements Mode {
     }
     const lines = [
       `${sys.name.toUpperCase()}  [${FACTIONS[sys.faction].name}]`,
-      loc ? `${loc.name}  ·  ${loc.kind === 'moon' ? 'MOON' : loc.kind === 'ringworld' ? 'RINGWORLD' : 'PLANET'}  ·  ${loc.params.archetype}` : sys.stations[this.index]?.name ?? 'STATION',
+      loc ? `${loc.name}  ·  ${loc.kind === 'moon' ? 'MOON' : loc.kind === 'ringworld' ? 'RINGWORLD' : 'PLANET'}  ·  ${loc.params.archetype}` : (this.kind === 'ship' ? ctx.state.corvette?.name : sys.stations[this.index]?.name) ?? 'STATION',
       biome ? `BIOME ${biome}` : '',
       `POS ${x}, ${Math.floor(p.pos.y)}, ${z}${this.world!.wraps ? `  / ${W}` : ''}`,
       this.planet ? `GRAVITY ${(this.planet.gravity * (p.gravityScale || 1) / 25).toFixed(2)} g${this.riftZone ? '  (RIFT)' : ''}${p.gravityScale < 0 ? '  INVERTED' : ''}` : '',
@@ -1933,7 +2063,8 @@ export class SurfaceMode implements Mode {
   }
 
   private saveLocation() {
-    if (this.holdLocation) return;
+    // inside the corvette the saved spot stays the ship's place in space
+    if (this.holdLocation || this.kind === 'ship') return;
     const st = this.ctx.state;
     const p = this.player;
     if (!p || this.phase === 'loading') return;
