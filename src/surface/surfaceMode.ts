@@ -155,6 +155,8 @@ export class SurfaceMode implements Mode {
   private arrival = 'load';
   private spawnX = 0;
   private spawnZ = 0;
+  /** entry point height inside a corvette or derelict, where a downed player wakes */
+  private spawnY = 60;
   private loadTimer = 0;
 
   // ship
@@ -389,6 +391,7 @@ export class SurfaceMode implements Mode {
       this.spawnX = L.spawn[0];
       this.spawnZ = L.spawn[2];
       this.player.pos.set(L.spawn[0], L.spawn[1], L.spawn[2]);
+      this.spawnY = L.spawn[1];
       this.shipPos.set(0, -999, 0);
       this.shipParked = true;
       this.shipObj.visible = false;
@@ -401,6 +404,7 @@ export class SurfaceMode implements Mode {
       this.spawnX = L.spawn[0];
       this.spawnZ = L.spawn[2];
       this.player.pos.set(L.spawn[0], L.spawn[1], L.spawn[2]);
+      this.spawnY = L.spawn[1];
       this.shipPos.set(0, -999, 0);
       this.shipParked = true;
       this.shipObj.visible = false;
@@ -733,7 +737,7 @@ export class SurfaceMode implements Mode {
         ctx.hud.toast('THE WARDENS LOSE INTEREST', 'info', 3000);
       }
       const aim = !this.inShip && !ctx.hud.panelOpen && ctx.input.held(0) && ctx.input.locked ? { o: player.eye.clone(), d: player.forward() } : null;
-      const r = w.update(dt, player.pos, this.inShip, aim, (x, z) => this.world!.surfaceY(x, z));
+      const r = w.update(dt, player.pos, this.inShip, aim, (x, z) => this.world!.surfaceY(x, z), (x, y, z) => this.world!.solidAt(x, y, z));
       if (r.hurt > 0 && this.dead <= 0) {
         const suit = state.suit;
         if (suit.shield > 0) suit.shield = Math.max(0, suit.shield - r.hurt);
@@ -1660,6 +1664,11 @@ export class SurfaceMode implements Mode {
     const p = this.player!;
     p.vel.set(0, 0, 0);
     // stand clear of the hull, not inside it
+    if (this.shipPos.y < -100) {
+      // inside a corvette or a derelict there is no parked ship to wake beside: back to the entry point
+      p.pos.set(this.spawnX, this.spawnY, this.spawnZ);
+      return;
+    }
     const off = ((this.shipObj?.userData.radius as number | undefined) ?? 2) + 2;
     if (!p.dropTo(this.shipPos.x + off, this.shipPos.z)) p.pos.set(this.shipPos.x + off, this.shipPos.y + 2, this.shipPos.z);
   }
@@ -2136,7 +2145,14 @@ export class SurfaceMode implements Mode {
         s.level++;
         s.happiness = Math.min(1, s.happiness + 0.05);
         const w = this.world!;
-        for (const [dx, dy, dz, b] of projectPlan(s.level)) w.setBlock(w.wrapB(lm.x + dx), lm.y + dy, w.wrapB(lm.z + dz), b);
+        for (const [dx, dy, dz, b] of projectPlan(s.level)) {
+          const x = w.wrapB(lm.x + dx),
+            y = lm.y + dy,
+            z = w.wrapB(lm.z + dz);
+          w.setBlock(x, y, z, b);
+          // the hydro farm's planters grow crops like any you place yourself
+          if (b === B.PLANT_POT) (st.crops ??= {})[this.cropKey(x, y, z)] = st.time;
+        }
         audio.play('levelup');
         ctx.hud.toast(`${s.name.toUpperCase()} IS NOW A ${LEVEL_NAMES[s.level].toUpperCase()}`, 'good', 5000);
         ctx.save();
