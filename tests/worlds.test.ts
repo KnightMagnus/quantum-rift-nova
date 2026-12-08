@@ -141,7 +141,7 @@ describe('worlds: generation', () => {
       }
     }
     expect(checked).toBeGreaterThan(20);
-  });
+  }, 20_000); // stamps every landmark kind into many chunks: about 2 s locally, slower on shared CI runners
 
   it('places varied landmarks across seeds', () => {
     const kinds = new Set<string>();
