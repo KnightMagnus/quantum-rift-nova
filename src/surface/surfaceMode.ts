@@ -695,7 +695,8 @@ export class SurfaceMode implements Mode {
     }
     if (ctx.input.pressed('KeyR')) {
       const inv = ctx.state.inventory;
-      if ((inv[B.LUMITE] ?? 0) > 0) {
+      if (suit.shield >= 1 && suit.energy >= 1) ctx.hud.toast('SUIT ALREADY FULLY CHARGED');
+      else if ((inv[B.LUMITE] ?? 0) > 0) {
         inv[B.LUMITE]--;
         if (!inv[B.LUMITE]) delete inv[B.LUMITE];
         setFlag(ctx.state, 'recharge');
@@ -1304,6 +1305,10 @@ export class SurfaceMode implements Mode {
       if (this.driving && this.rover) {
         prompt = `[E] Get out  ·  ${Math.round(Math.abs(this.rover.speed))} m/s`;
         if (E) this.leaveRover();
+        // checked before boarding: you often fall beside the ship, and E there must pick the items up
+      } else if (this.graveHere() && Math.hypot(this.wd(ctx.state.grave!.x - p.pos.x), this.wd(ctx.state.grave!.z - p.pos.z)) < 3 && Math.abs(ctx.state.grave!.y - p.pos.y) < 4) {
+        prompt = '[E] Recover your dropped items';
+        if (E) this.recoverGrave();
       } else if (near) {
         if (this.kind === 'station') {
           prompt = '[E] Board ship and undock';
@@ -1337,9 +1342,6 @@ export class SurfaceMode implements Mode {
       } else if (this.ruinCache() && !ctx.hud.panelOpen) {
         prompt = '[E] Pry open the cache at the foot of the monolith';
         if (E) this.openRuinCache();
-      } else if (this.graveHere() && Math.hypot(this.wd(ctx.state.grave!.x - p.pos.x), this.wd(ctx.state.grave!.z - p.pos.z)) < 3 && Math.abs(ctx.state.grave!.y - p.pos.y) < 4) {
-        prompt = '[E] Recover your dropped items';
-        if (E) this.recoverGrave();
       } else if (this.wrecks && !ctx.hud.panelOpen && this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)) {
         const w = this.wrecks.near(p.pos.x, p.pos.y, p.pos.z)!;
         prompt = `[E] Crashed ${w.offer.cls.toLowerCase()}: ${w.offer.bp.name}`;
