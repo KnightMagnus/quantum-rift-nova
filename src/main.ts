@@ -246,7 +246,10 @@ function frame(now: number) {
   if (input.pressed('KeyH')) help();
   if (input.pressed('KeyM')) hud.toast(audio.toggleMute() ? 'MUTED' : 'SOUND ON');
   if (input.pressed('KeyN')) hud.toast(audio.radioNext());
-  if (input.pressed('F4')) hud.toast(quality.toggle() ? 'GRAPHICS: HIGH (glow, clouds)' : 'GRAPHICS: LOW (faster)');
+  if (input.pressed('F4')) {
+    hud.toast(quality.toggle() ? 'GRAPHICS: HIGH (finer pixels, glow, clouds)' : 'GRAPHICS: LOW (chunkier pixels, faster)');
+    renderer.resize();
+  }
   state.time += dt;
   const before = current;
   try {

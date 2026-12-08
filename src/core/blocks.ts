@@ -379,8 +379,10 @@ export const FLORA_BLOCKS: ReadonlySet<number> = new Set<number>([B.TRUNK0, B.TR
 export const BLOCKS: readonly BlockDef[] = defs;
 export const ATLAS_COLS = 16;
 export const ATLAS_ROWS = 16;
-export const NUM_TILES = ATLAS_COLS * ATLAS_ROWS; // 16 x 16 atlas of 8x8 tiles (128 x 128 px)
-export const TILE_PX = 8;
+export const NUM_TILES = ATLAS_COLS * ATLAS_ROWS; // 16 x 16 atlas of 16x16 tiles (256 x 256 px)
+/** Texels per tile edge. Tile painters still draw on an 8x8 design grid; the atlas renders each design cell as 2x2 texels with fine grain. */
+export const TILE_PX = 16;
+export const TILE_GRID = 8;
 
 // Hot lookups for the mesher / light flood fill.
 export const OPAQUE = new Uint8Array(256);

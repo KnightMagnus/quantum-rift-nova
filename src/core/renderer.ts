@@ -21,7 +21,10 @@ export class PixelRenderer {
   private fxScene = new THREE.Scene();
   /** Glow on/off (F4 toggles graphics quality). */
   glow = true;
-  pixelSize = 3;
+  /** Screen pixels per rendered pixel: 2 on high quality, 3 on low (F4). */
+  get pixelSize() {
+    return quality.high ? 2 : 3;
+  }
   readonly uniforms = {
     tScene: { value: null as THREE.Texture | null },
     uRes: { value: new THREE.Vector2(1, 1) },
