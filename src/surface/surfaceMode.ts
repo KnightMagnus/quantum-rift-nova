@@ -33,7 +33,8 @@ import { ITEM, autoFuelCell } from '../core/state';
 import type { SaleShip } from '../ship/forSale';
 import { stationLayout, type Kiosk } from '../station/stationGen';
 import { swapPrice, tradeInValue, specLine } from '../ship/forSale';
-import { cargoCapacity, cargoUsed } from '../economy/goods';
+import { cargoCapacity, cargoUsed, TG } from '../economy/goods';
+import { cropGrowth } from './crops';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -64,6 +65,7 @@ function cantinaTips(system: string, bodies: string[], faction: string): string[
 }
 
 const SMALL_TALK = [
+  'Put a planter down at your base. Fresh caps every couple of minutes.',
   'The cantina board changes every ten minutes. The good jobs go fast.',
   'Crashed ships throw an orange beacon. Follow it before somebody else does.',
   'Ruins always hide something at the foot of the monolith.',
@@ -211,10 +213,16 @@ export class SurfaceMode implements Mode {
     this.basesDirty = true;
     this.base = null;
     this.pressurised = false;
-    this.player.onBreak = (id) => {
+    this.player.onBreak = (id, x, y, z) => {
       if (id === B.BASE_COMPUTER) this.basesDirty = true;
+      if (id === B.PLANT_POT && this.ctx.state.crops) delete this.ctx.state.crops[this.cropKey(x, y, z)];
     };
     this.player.onPlace = (id, x, y, z) => {
+      if (id === B.PLANT_POT) {
+        (this.ctx.state.crops ??= {})[this.cropKey(x, y, z)] = this.ctx.state.time;
+        this.ctx.hud.toast('Planter sown · ready to harvest in a few minutes', 'info');
+        return;
+      }
       if (id !== B.BASE_COMPUTER) return;
       setFlag(this.ctx.state, 'base');
       this.basesDirty = true;
@@ -1340,6 +1348,14 @@ export class SurfaceMode implements Mode {
         const b = this.bases.find((x) => x.x === w.wrapB(look.x) && x.y === look.y && x.z === w.wrapB(look.z));
         prompt = `[E] Base computer${b ? ' · ' + this.baseName(b) : ''}  ·  [B] bases`;
         if (E && b) this.renameBase(b);
+      } else if (look && look.dist < 4 && look.block === B.PLANT_POT && ctx.state.crops?.[this.cropKey(look.x, look.y, look.z)] !== undefined) {
+        const key = this.cropKey(look.x, look.y, look.z);
+        const grown = cropGrowth(ctx.state.time - ctx.state.crops[key], !!this.base);
+        if (grown < 1) prompt = `Planter · ${Math.floor(grown * 100)}% grown${this.base ? ' (base: double speed)' : ''}`;
+        else {
+          prompt = '[E] Harvest planter';
+          if (E) this.harvest(key);
+        }
       } else if (look && look.dist < 4 && look.block === B.TERMINAL) {
         const post = this.kind === 'body' ? this.outpostSite() : null;
         prompt = post ? `[E] ${post.name} trade terminal` : '[E] Trade terminal';
@@ -1358,6 +1374,27 @@ export class SurfaceMode implements Mode {
       }
     }
     ctx.hud.prompt(prompt);
+  }
+
+  private cropKey(x: number, y: number, z: number) {
+    const w = this.world!;
+    return `${w.key}|${w.wrapB(x)},${y},${w.wrapB(z)}`;
+  }
+
+  private harvest(key: string) {
+    const st = this.ctx.state;
+    const n = 2 + (hash32('crop', key, Math.floor(st.time)) % 3);
+    st.inventory[B.SHROOM] = (st.inventory[B.SHROOM] ?? 0) + n;
+    let extra = '';
+    const free = cargoCapacity((this.stats ?? shipStats(st.ship)).cargo) - cargoUsed(st.inventory);
+    if (free > 0 && hash32('seed', key, Math.floor(st.time)) % 5 === 0) {
+      st.inventory[TG.HYDRO_SEEDS] = (st.inventory[TG.HYDRO_SEEDS] ?? 0) + 1;
+      extra = ' + 1 Hydro Seeds';
+    }
+    st.crops![key] = st.time;
+    audio.play('pickup');
+    this.ctx.hud.toast(`Harvested ${n} ${blockLabel(B.SHROOM)}${extra}`, 'good');
+    this.hotbarDirty = true;
   }
 
   private discover(kind: 'planet' | 'species' | 'anomaly' | 'landmark', id: string, name: string, value: number) {
