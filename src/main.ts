@@ -17,7 +17,9 @@ import { settings, saveSettings, onSettings } from './core/settings';
 import { GUIDE, GUIDE_REWARD, nextStep, collectGuide } from './core/guide';
 import { missionProgress } from './economy/missions';
 
-const SLOT = 'slot1';
+const SLOTS = ['slot1', 'slot2', 'slot3'];
+let SLOT = localStorage.getItem('qrnova.slot') ?? 'slot1';
+if (!SLOTS.includes(SLOT)) SLOT = 'slot1';
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const renderer = new PixelRenderer(canvas);
 const input = new Input(canvas);
@@ -159,16 +161,44 @@ function showControlsHint() {
 // ---------- title ----------
 async function title() {
   const el = document.getElementById('title')!;
-  const saved = await loadGame(SLOT);
-  el.innerHTML = `
+  const saves = await Promise.all(SLOTS.map((k) => loadGame(k).catch(() => null)));
+  const summary = (i: number) => {
+    const sv = saves[i]?.state;
+    if (!sv) return 'EMPTY';
+    const sys = systemDetail(sv.galaxySeed, sv.systemId);
+    const hrs = Math.floor(sv.time / 3600),
+      mins = Math.floor((sv.time % 3600) / 60);
+    return `${sys.name.toUpperCase()} · ${Math.floor(sv.credits).toLocaleString()} CR · ${hrs ? hrs + 'H ' : ''}${mins}M`;
+  };
+  const render = () => {
+    const i = SLOTS.indexOf(SLOT);
+    const saved = saves[i];
+    el.innerHTML = `
     <h1>QUANTUM RIFT<br/>NOVA</h1>
     <p>A blocky galaxy, one seed deep. Land anywhere. Mine anything. Build the ship you fly.</p>
+    <div style="display:flex;flex-direction:column;gap:2px;margin-bottom:8px">
+      ${SLOTS.map((k, j) => `<button class="t-slot" data-s="${k}" style="font-size:13px;padding:6px 14px;${k === SLOT ? '' : 'background:#5a4320;color:#ffb340;box-shadow:none'}">SLOT ${j + 1} · ${summary(j)}</button>`).join('')}
+    </div>
     <div>
       ${saved ? '<button id="t-continue">CONTINUE</button>' : ''}
-      <button id="t-new">NEW GALAXY</button>
+      <button id="t-new">${saved ? 'NEW GALAXY (REPLACES THIS SLOT)' : 'NEW GALAXY'}</button>
     </div>
     <p style="font-size:13px">SEED <input id="t-seed" style="font:inherit;width:120px;background:#140a02;color:#ffb340;border:2px solid #a8661a;padding:4px" placeholder="random"/></p>
     <p style="font-size:12px;opacity:.6">WASD move · mouse look · LMB mine · RMB place · E interact · F scan · P menu · H help</p>`;
+    el.querySelectorAll<HTMLButtonElement>('.t-slot').forEach((b) => {
+      b.onclick = () => {
+        SLOT = b.dataset.s!;
+        localStorage.setItem('qrnova.slot', SLOT);
+        render();
+      };
+    });
+    document.getElementById('t-continue')?.addEventListener('click', () => go(saved!.state, saved!.edits));
+    document.getElementById('t-new')!.addEventListener('click', () => {
+      const v = (document.getElementById('t-seed') as HTMLInputElement).value.trim();
+      const seed = v ? (/^\d+$/.test(v) ? Number(v) >>> 0 : hash32(v)) : (Math.random() * 2 ** 31) >>> 0;
+      go(newGame(seed), new EditStore());
+    });
+  };
   const go = (s: GameState, e: EditStore) => {
     audio.unlock();
     state = s;
@@ -177,12 +207,7 @@ async function title() {
     startFromState();
     input.lock();
   };
-  document.getElementById('t-continue')?.addEventListener('click', () => go(saved!.state, saved!.edits));
-  document.getElementById('t-new')!.addEventListener('click', () => {
-    const v = (document.getElementById('t-seed') as HTMLInputElement).value.trim();
-    const seed = v ? (/^\d+$/.test(v) ? Number(v) >>> 0 : hash32(v)) : (Math.random() * 2 ** 31) >>> 0;
-    go(newGame(seed), new EditStore());
-  });
+  render();
 }
 
 // ---------- help ----------
@@ -204,7 +229,7 @@ function help() {
       <tr><td>W / Space on ladder</td><td>climb (S to go down)</td></tr>
       <tr><td>F</td><td>scan creature, plant or mineral</td></tr>
       <tr><td>Q</td><td>scanner pulse: mark nearby ore deposits</td></tr>
-      <tr><td>R</td><td>recharge suit with Lumite ore</td></tr>
+      <tr><td>R</td><td>recharge suit with Lumite ore or a Shield Cell</td></tr>
       <tr><td>E</td><td>board ship, use terminal or kiosk, inspect a ship for sale</td></tr>
       <tr><td>V</td><td>first / third person camera</td></tr>
       <tr><td>F4</td><td>graphics quality high / low</td></tr>

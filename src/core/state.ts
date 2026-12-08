@@ -42,6 +42,8 @@ export interface GameState {
   missions?: Mission[];
   /** One-off milestones (boarded, orbit, docked...) for the first-steps guide. */
   flags?: Record<string, boolean>;
+  /** Items dropped at your last death on foot, waiting at that spot. */
+  grave?: { world: string; x: number; y: number; z: number; items: Record<number, number> };
   /** First-steps guide ids already rewarded. */
   guidePaid?: string[];
   /** Build-menu picks, most recent first (front of the hotbar). */
@@ -55,3 +57,12 @@ export const ITEM = {
   FUEL_CELL: 201,
   SHIELD_CELL: 202,
 } as const;
+
+/** Burn a carried fuel cell when the tank runs low. Each cell refills 40% of the tank. Returns true if one was used. */
+export function autoFuelCell(st: GameState, fuelCap: number): boolean {
+  if (st.shipFuel > fuelCap * 0.15 || (st.inventory[ITEM.FUEL_CELL] ?? 0) <= 0) return false;
+  st.inventory[ITEM.FUEL_CELL]--;
+  if (!st.inventory[ITEM.FUEL_CELL]) delete st.inventory[ITEM.FUEL_CELL];
+  st.shipFuel = Math.min(fuelCap, st.shipFuel + fuelCap * 0.4);
+  return true;
+}

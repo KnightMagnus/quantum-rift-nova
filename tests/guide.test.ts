@@ -26,3 +26,17 @@ describe('first-steps guide', () => {
     expect(nextStep(st)).toBeNull();
   });
 });
+
+import { autoFuelCell, ITEM } from '../src/core/state';
+describe('fuel cells', () => {
+  it('load only when the tank is low and a cell is carried', () => {
+    const st = { shipFuel: 50, inventory: { [ITEM.FUEL_CELL]: 1 } } as unknown as GameState;
+    expect(autoFuelCell(st, 100)).toBe(false);
+    st.shipFuel = 10;
+    expect(autoFuelCell(st, 100)).toBe(true);
+    expect(st.shipFuel).toBe(50);
+    expect(st.inventory[ITEM.FUEL_CELL]).toBeUndefined();
+    st.shipFuel = 5;
+    expect(autoFuelCell(st, 100)).toBe(false);
+  });
+});

@@ -25,8 +25,13 @@ const CSS = `
 #hud .toasts { position:absolute; left:50%; top:max(132px, 25%); transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; }
 #hud .toast { animation: tin .25s steps(4); }
 #hud .center { position:absolute; left:50%; top:40%; transform:translate(-50%,-50%); font-size:28px; letter-spacing:6px; text-align:center; }
-#hud .guide { position:absolute; right:12px; bottom:72px; max-width:320px; white-space:normal; line-height:1.35; font-size:12px; }
+#hud .guide { position:absolute; right:12px; top:140px; max-width:320px; white-space:normal; line-height:1.35; font-size:12px; }
 #hud .guide b { color:var(--cyan); font-weight:normal; }
+#hud .compass { position:absolute; left:50%; bottom:70px; transform:translateX(-50%); width:440px; height:34px; overflow:hidden; padding:0; }
+#hud .compass i { position:absolute; top:4px; font-style:normal; transform:translateX(-50%); font-size:12px; line-height:1; text-align:center; white-space:nowrap; }
+#hud .compass i.tick { opacity:.5; } #hud .compass i.card { color:#fff3d0; }
+#hud .compass i small { display:block; font-size:9px; opacity:.85; margin-top:3px; }
+#hud .compass:after { content:''; position:absolute; left:50%; top:0; bottom:0; width:2px; margin-left:-1px; background:var(--amber-dim); opacity:.6; }
 #hud .warn { color:var(--red); text-shadow:0 0 8px var(--red); }
 @keyframes tin { from { transform:scaleY(0); } to { transform:scaleY(1); } }
 #panel { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); max-width:min(920px,94vw); max-height:88vh; overflow:auto;
@@ -39,11 +44,12 @@ const CSS = `
 #panel .muted { opacity:.6; } #panel .good { color:var(--green); } #panel .bad { color:var(--red); } #panel .cy { color:var(--cyan); }
 #title { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; z-index:20;
   font-family:"Lucida Console","Courier New",monospace; color:var(--amber); background:radial-gradient(circle at 50% 40%, rgba(40,10,60,.55), rgba(0,0,0,.92)); }
-#title h1 { font-size:min(9vw,84px); letter-spacing:.12em; margin:0; text-shadow: 4px 4px 0 #6a1fb0, 8px 8px 0 #1c0636, 0 0 30px rgba(255,170,60,.6); }
+#title h1 { font-size:min(9vw,12vh,84px); letter-spacing:.12em; margin:0; text-shadow: 4px 4px 0 #6a1fb0, 8px 8px 0 #1c0636, 0 0 30px rgba(255,170,60,.6); }
 #title p { opacity:.85; max-width:640px; text-align:center; line-height:1.6; }
 #title button { font:inherit; font-size:18px; letter-spacing:3px; padding:10px 22px; margin:8px; background:var(--amber); color:#140a02; border:0; cursor:pointer; box-shadow:4px 4px 0 #6a1fb0; }
 `;
 
+const TAU = Math.PI * 2;
 const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
 
 export class Hud {
@@ -55,6 +61,7 @@ export class Hud {
   private toastsEl: HTMLDivElement;
   private centerEl: HTMLDivElement;
   private guideEl: HTMLDivElement;
+  private compassEl: HTMLDivElement;
   readonly hotbarEl: HTMLDivElement;
   readonly cross: HTMLDivElement;
   readonly panel: HTMLDivElement;
@@ -68,7 +75,7 @@ export class Hud {
     this.root = document.createElement('div');
     this.root.id = 'hud';
     this.root.innerHTML = `<div class="tl box"></div><div class="tr box"></div><div class="bars box"></div><div class="cross"></div>
-      <div class="hotbar"></div><div class="prompt box" style="display:none"></div><div class="toasts"></div><div class="center"></div><div class="guide box" style="display:none"></div>`;
+      <div class="hotbar"></div><div class="prompt box" style="display:none"></div><div class="toasts"></div><div class="center"></div><div class="guide box" style="display:none"></div><div class="compass box" style="display:none"></div>`;
     document.body.appendChild(this.root);
     const q = (s: string) => this.root.querySelector(s) as HTMLDivElement;
     this.tl = q('.tl');
@@ -80,6 +87,7 @@ export class Hud {
     this.toastsEl = q('.toasts');
     this.centerEl = q('.center');
     this.guideEl = q('.guide');
+    this.compassEl = q('.compass');
     this.panel = document.createElement('div');
     this.panel.id = 'panel';
     document.body.appendChild(this.panel);
@@ -124,6 +132,41 @@ export class Hud {
     if (this.guideEl.innerHTML !== html) this.guideEl.innerHTML = html;
     this.guideEl.style.display = title ? '' : 'none';
   }
+  /**
+   * Compass strip. heading and bearings are radians clockwise from north (-z). Shows ±100° around the view.
+   * markers: glyph, CSS colour, bearing, distance in metres (shown under the glyph when given).
+   */
+  setCompass(heading: number | null, markers: { glyph: string; color: string; bearing: number; dist?: number }[] = []) {
+    if (heading === null) {
+      this.compassEl.style.display = 'none';
+      return;
+    }
+    const W = 440,
+      SPAN = (100 * Math.PI) / 180;
+    const rel = (b: number) => ((((b - heading) % TAU) + TAU * 1.5) % TAU) - Math.PI;
+    const x = (b: number) => Math.round(W / 2 + (rel(b) / SPAN) * (W / 2));
+    let html = '';
+    const cards = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    for (let i = 0; i < 24; i++) {
+      const b = (i / 24) * TAU;
+      if (Math.abs(rel(b)) > SPAN) continue;
+      html += i % 3 === 0 ? `<i class="card" style="left:${x(b)}px">${cards[i / 3]}</i>` : `<i class="tick" style="left:${x(b)}px">·</i>`;
+    }
+    for (const m of markers) {
+      const r = rel(m.bearing);
+      const edge = Math.abs(r) > SPAN;
+      const px = edge ? (r < 0 ? 8 : W - 8) : x(m.bearing);
+      const d = m.dist === undefined ? '' : `<small>${m.dist >= 1000 ? (m.dist / 1000).toFixed(1) + 'k' : Math.round(m.dist)}</small>`;
+      html += `<i style="left:${px}px;color:${m.color};top:3px;font-size:14px;${edge ? 'opacity:.55' : ''}">${m.glyph}${edge ? '' : d}</i>`;
+    }
+    if (this.compassHtml !== html) {
+      this.compassEl.innerHTML = html;
+      this.compassHtml = html;
+    }
+    this.compassEl.style.display = '';
+  }
+  private compassHtml = '';
+
   center(text: string, warn = false) {
     this.centerEl.textContent = text;
     this.centerEl.className = 'center' + (warn ? ' warn' : '');
@@ -155,6 +198,7 @@ export class Hud {
     this.setRight('');
     this.setBars([]);
     this.setGuide(null);
+    this.setCompass(null);
     this.prompt(null);
     this.center('');
   }

@@ -1,4 +1,5 @@
 import { MissionTracker } from '../economy/missions';
+import { autoFuelCell, ITEM } from '../core/state';
 import { setFlag } from '../core/guide';
 import * as THREE from 'three';
 import type { GameCtx, Mode, ModeArgs } from '../core/game';
@@ -764,6 +765,10 @@ export class SpaceMode implements Mode {
       const fwdFrac = Math.max(0, this.flight.forwardSpeed) / Math.max(1, this.stats.topSpeed);
       const burn = mode === 'pulse' ? 0.6 : mode === 'boost' ? 0.35 : mode === 'spooling' ? 0.1 : 0.04 * fwdFrac;
       st.shipFuel = Math.max(0, st.shipFuel - burn * dt);
+      if (autoFuelCell(st, this.stats.fuelCap)) {
+        ctx.hud.toast(`FUEL CELL LOADED. ${st.inventory[ITEM.FUEL_CELL] ?? 0} LEFT.`, 'good', 3000);
+        audio.play('levelup', 0.6);
+      }
       if (!limp && st.shipFuel <= 0) {
         ctx.hud.toast('FUEL EMPTY. LIMP MODE: THRUSTERS AT 30%.', 'warn', 5000);
         audio.play('alert');

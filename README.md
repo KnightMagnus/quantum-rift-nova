@@ -35,6 +35,10 @@ npm run build    # static site in dist/
 - **Crashed ships.** Every planet hides three to eight wrecks, each throwing an orange beacon you can see from far off, and the HUD shows the bearing to the nearest one. Salvage a wreck for credits and fuel or warp cells, or pay to patch it up and fly it away in place of your current ship. The hulls are solid, so you can climb on them.
 - **Jobs.** Every station cantina has a job board with three jobs that change every ten minutes: deliveries to other stations, ore orders, species surveys, flight logs from crashed ships and pirate bounties. Up to three at a time, tracked on the HUD and in the journal.
 - **First steps, menu and journal.** A small goal card walks new players through the core loop, from the first scan to the first warp, with a few credits for each step. P opens the pause menu (mouse sensitivity, invert Y, field of view, volumes, graphics, save and quit) and L the journal (jobs, first steps, discoveries, record).
+- **Compass and markers.** A compass strip above the hotbar shows your ship, your bases, the nearest landmark, the nearest crashed ship and anything you dropped.
+- **Death.** Dying on foot leaves a third of your items (job cargo excepted) at the spot under a red beacon; walk back and press E to pick them up. Dying in space costs your trade cargo and some credits, and a station tows you in.
+- **Cells.** Fuel Cells load themselves when the ship's tank drops below 15% and refill 40% of it. Shield Cells fully recharge the suit when you press R without Lumite.
+- **Save slots.** Three slots on the title screen, each showing its system, credits and play time.
 - **Suit scanner.** Q sends out a pulse that marks the ore deposits within about 28 blocks for half a minute, richest first.
 - **Look.** Everything renders at half screen resolution (a third on the low setting) with ordered dithering and a crushed palette. Block faces take light from the sun's direction, nights are lit by a dim blue moon, haze brightens toward the sun, and a deck of blocky clouds drifts overhead, dragging its shadows across the ground. From orbit, planets show a stepped day/night line, drifting pixel clouds with shadows, glinting oceans and glowing lava seas on the night side. Block textures are 16 by 16 texels with a little grain. F4 switches to a faster low setting with chunkier pixels and no glow or clouds.
 - **Economy.** Station prices depend on the system's economy, a seeded variance, recent player trades and your reputation with the faction that owns the system.
@@ -51,7 +55,7 @@ npm run build    # static site in dist/
 | 1–9, wheel | pick a block |
 | F | scan |
 | Q | scanner pulse: marks ore deposits within about 28 blocks |
-| R | recharge suit with Lumite |
+| R | recharge suit with Lumite or a Shield Cell |
 | E | board ship, use terminals and kiosks, inspect a ship for sale |
 | V | first / third person |
 | P / L | pause menu and settings / journal |
