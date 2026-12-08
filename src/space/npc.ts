@@ -41,6 +41,8 @@ export interface Npc {
   satisfied: boolean; // pirates who got your cargo leave
   /** A trader stalled and calling for help (holds position until rescued). */
   distress?: boolean;
+  /** Fighter swinging out after a strafing pass, before turning in for the next one. */
+  breakOff?: boolean;
 }
 
 // paint indices into ship/blueprint PAINTS: bone, tangerine, teal, mustard, brick, navy, olive, white, graphite, violet
