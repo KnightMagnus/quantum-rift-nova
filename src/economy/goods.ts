@@ -33,6 +33,10 @@ export const TG = {
   DATA_CORES: 308,
   VOID_SILK: 309,
   SALVAGE: 310,
+  SILVERFIN: 311,
+  GLASSFIN: 312,
+  ACID_EEL: 313,
+  EMBER_CARP: 314,
 } as const;
 
 const g = (id: number, name: string, base: number, kind: GoodKind, produced: Economy[], consumed: Economy[], extra: Partial<Good> = {}): Good => ({
@@ -117,6 +121,11 @@ export const GOODS: Good[] = [
   g(TG.DATA_CORES, 'Data Cores', 180, 'trade', ['High Tech', 'Rift Research'], ['Frontier', 'Industrial'], { desc: 'Survey archives and star charts.' }),
   g(TG.VOID_SILK, 'Void Silk', 260, 'trade', ['Frontier'], ['High Tech', 'Agrarian'], { desc: 'Spun by things that live between stars. Nobody asks how it is caught.' }),
   g(TG.SALVAGE, 'Hull Salvage', 30, 'trade', [], ['Industrial', 'Mining'], { desc: 'Scrap from wrecks. Somebody wants it.' }),
+  // fish (caught with the line, X)
+  g(TG.SILVERFIN, 'Silverfin', 24, 'trade', [], ['Mining', 'Industrial', 'Frontier'], { desc: 'Common in any open water. Good grilled.' }),
+  g(TG.GLASSFIN, 'Glassfin', 85, 'trade', [], ['High Tech', 'Agrarian'], { desc: 'You can see its heart beat through the scales.' }),
+  g(TG.ACID_EEL, 'Acid Eel', 60, 'trade', [], ['Rift Research', 'High Tech'], { desc: 'Lives in acid pools. Its skin makes a fine solvent.' }),
+  g(TG.EMBER_CARP, 'Ember Carp', 170, 'trade', [], ['Industrial', 'Frontier', 'Agrarian'], { desc: 'Swims in lava. Stays warm for a week.' }),
   // consumables
   g(ITEM.WARP_CELL, 'Warp Cell', 160, 'item', ['Rift Research'], [], { everywhere: true, desc: 'One jump between stars.' }),
   g(ITEM.FUEL_CELL, 'Fuel Cell', 25, 'item', ['Industrial', 'Mining'], [], { everywhere: true, desc: 'Refills 40% of the ship tank, loaded automatically when fuel drops below 15%.' }),

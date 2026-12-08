@@ -40,6 +40,7 @@ import { Meteors } from './meteors';
 import { corvetteParams, corvetteKey, corvetteLayout, corvetteBlueprint, MODULES, MAX_MODULES, CORVETTE_PRICE, STARTER_MODULES, corvetteActive, type CorvetteModule } from '../ship/corvette';
 import { EXPEDITIONS, MAX_CREW, crewCost, expeditionReward, type ExpeditionKind } from '../economy/expeditions';
 import { PortalGate, portalSite, portalKey, portalArrival, WAKE_COST, type KnownPortal } from './portals';
+import { FishingLine, fishLiquid, biteDelay, catchFor, CAST_RANGE } from './fishing';
 import { disposeShipMesh } from '../ship/shipMesh';
 
 const _moon = new THREE.Color(0.45, 0.55, 1.0);
@@ -118,6 +119,8 @@ export class SurfaceMode implements Mode {
   private pulseCd = 0;
   private wrecks: Wrecks | null = null;
   private gate: PortalGate | null = null;
+  private fishing: FishingLine | null = null;
+  private fishPrompt: string | null = null;
   private traffic: PlanetTraffic | null = null;
   /** set while a teleport hands a new location to the next enter(); stops exit() from overwriting it */
   private holdLocation = false;
@@ -234,6 +237,10 @@ export class SurfaceMode implements Mode {
       const st = ctx.state;
       this.wrecks = new Wrecks(this.planet, world.W, sys.faction, (id) => !!st.sites?.[id]);
       this.scene.add(this.wrecks.group);
+      if (fishLiquid(this.planet)) {
+        this.fishing = new FishingLine();
+        this.scene.add(this.fishing.group);
+      }
       const ps = portalSite(this.planet);
       if (ps) {
         this.gate = new PortalGate(ps, world.W, !!st.portals?.[portalKey(sys.id, this.index)]);
@@ -425,6 +432,9 @@ export class SurfaceMode implements Mode {
     this.wrecks = null;
     this.gate?.dispose();
     this.gate = null;
+    this.fishing?.dispose();
+    this.fishing = null;
+    this.fishPrompt = null;
     this.traffic?.dispose();
     this.traffic = null;
     this.meteors?.dispose();
@@ -695,6 +705,7 @@ export class SurfaceMode implements Mode {
     if (this.kind === 'body' && !ctx.hud.panelOpen && ctx.input.pressed('KeyK')) this.toggleWaypoint();
     if (this.kind === 'body' && !this.inShip && !this.driving && !ctx.hud.panelOpen && ctx.input.pressed('KeyU')) this.callShip();
     if (this.kind === 'body' && !this.inShip && !this.driving && !this.riding && !ctx.hud.panelOpen && ctx.input.pressed('KeyG')) this.feedCreature();
+    this.updateFishing(dt, daylight);
     if (ctx.input.pressed('KeyB')) {
       if (ctx.hud.panelOpen) ctx.hud.closePanel();
       else this.openBasesPanel();
@@ -1098,6 +1109,74 @@ export class SurfaceMode implements Mode {
         audio.play('buy');
         this.openSuitShop();
       };
+  }
+
+  /** X casts a line into nearby liquid; X again when the bobber dips reels the catch in. */
+  private updateFishing(dt: number, daylight: number) {
+    const f = this.fishing;
+    if (!f) return;
+    const ctx = this.ctx;
+    const st = ctx.state;
+    const p = this.player!;
+    const onFoot = !this.inShip && !this.driving && !this.riding && !ctx.hud.panelOpen;
+    const X = onFoot && ctx.input.pressed('KeyX');
+    this.fishPrompt = null;
+    if (f.state === 'idle') {
+      if (!X) return;
+      // march the look ray: plants don't block the line, solid ground does
+      const o = p.eye.clone(),
+        d = p.forward();
+      let hit: [number, number, number] | null = null;
+      for (let t = 0.5; t < CAST_RANGE && !hit; t += 0.25) {
+        const x = Math.floor(o.x + d.x * t),
+          y = Math.floor(o.y + d.y * t),
+          z = Math.floor(o.z + d.z * t);
+        const id = this.world!.getBlock(x, y, z);
+        if (BLOCKS[id]?.liquid && id !== B.TAR) hit = [x, y, z];
+        else if (BLOCKS[id]?.solid) break;
+      }
+      if (!hit) {
+        ctx.hud.toast('LOOK AT OPEN LIQUID NEARBY TO CAST', 'warn', 2000);
+        return;
+      }
+      while (BLOCKS[this.world!.getBlock(hit[0], hit[1] + 1, hit[2])]?.liquid) hit[1]++;
+      f.cast(new THREE.Vector3(hit[0] + 0.5, hit[1] + 0.9, hit[2] + 0.5), biteDelay(hash32('bite', Math.floor(st.time * 10)), daylight < 0.3));
+      audio.play('click');
+      return;
+    }
+    const hand = p.eye.clone().add(p.forward().multiplyScalar(0.6)).add(new THREE.Vector3(0, -0.3, 0));
+    if (!onFoot || p.pos.distanceTo(f.spot) > CAST_RANGE + 4) {
+      f.stop();
+      return;
+    }
+    const ev = f.update(dt, st.time, hand);
+    if (ev === 'bite') audio.play('alert');
+    if (ev === 'lost') {
+      ctx.hud.toast('IT GOT AWAY', 'warn', 2000);
+      return;
+    }
+    if (f.state === 'cast') {
+      this.fishPrompt = 'Line out · wait for the bobber to dip · [X] reel in';
+      if (X) {
+        f.stop();
+        ctx.hud.toast('NOTHING ON THE LINE', 'info', 1500);
+      }
+    } else if (f.state === 'bite') {
+      this.fishPrompt = 'SOMETHING BIT! [X] NOW';
+      if (X) {
+        f.stop();
+        const c = catchFor(fishLiquid(this.planet!)!, hash32('catch', this.planet!.seed, Math.floor(st.time * 10)));
+        if (c.fish && cargoUsed(st.inventory) + c.count > cargoCapacity((this.stats ?? shipStats(st.ship)).cargo)) {
+          ctx.hud.toast('CARGO FULL · you let it go', 'warn', 2500);
+          return;
+        }
+        st.inventory[c.id] = (st.inventory[c.id] ?? 0) + c.count;
+        if (c.fish) st.stats.fish = (st.stats.fish ?? 0) + 1;
+        this.hotbarDirty = true;
+        audio.play(c.fish ? 'complete' : 'pickup');
+        ctx.hud.toast(c.fish ? `CAUGHT: ${goodName(c.id).toUpperCase()}` : `REELED IN ${c.count}× ${goodName(c.id).toUpperCase()}`, 'good', 3000);
+      }
+    }
   }
 
   /** Rift gate: wake it with lumite, then step through to any other woken gate. */
@@ -1751,6 +1830,7 @@ export class SurfaceMode implements Mode {
         }
       }
     }
+    if (this.fishPrompt) prompt = this.fishPrompt;
     ctx.hud.prompt(prompt);
   }
 
