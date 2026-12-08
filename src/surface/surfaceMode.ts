@@ -111,6 +111,7 @@ export class SurfaceMode implements Mode {
   private driving = false;
   private jobs = new MissionTracker();
   private graveMesh: THREE.Mesh | null = null;
+  private wayMesh: THREE.Mesh | null = null;
   private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private sun = new THREE.DirectionalLight(0xffffff, 1);
 
@@ -378,6 +379,7 @@ export class SurfaceMode implements Mode {
     this.rover = null;
     this.driving = false;
     this.graveMesh = null;
+    this.wayMesh = null;
     this.fauna?.dispose();
     this.fauna = null;
     this.shipObj?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -537,6 +539,7 @@ export class SurfaceMode implements Mode {
     const fp = this.inShip ? this.shipPos : player.pos;
     this.wrecks?.update(fp.x, fp.z, state.time, () => -1);
     this.updateGrave(state.time);
+    this.updateWaypoint();
     // the mining beam scares off creatures it touches
     if (!this.inShip && ctx.input.locked && ctx.input.held(0) && this.player && this.fauna?.zap) this.fauna.zap(this.player.eye, this.player.forward(), 7, dt);
     if (this.kind === 'body') {
@@ -599,6 +602,7 @@ export class SurfaceMode implements Mode {
       if (ctx.hud.panelOpen) ctx.hud.closePanel();
       else this.openBuild();
     }
+    if (this.kind === 'body' && !ctx.hud.panelOpen && ctx.input.pressed('KeyK')) this.toggleWaypoint();
     if (ctx.input.pressed('KeyB')) {
       if (ctx.hud.panelOpen) ctx.hud.closePanel();
       else this.openBasesPanel();
@@ -1524,6 +1528,44 @@ export class SurfaceMode implements Mode {
     (this.graveMesh.material as THREE.MeshBasicMaterial).opacity = Math.floor(t * 3) % 2 ? 0.6 : 0.35;
   }
 
+  private wayHere() {
+    const w = this.ctx.state.waypoint;
+    return w && this.world && w.world === this.world.key ? w : null;
+  }
+
+  /** K drops a waypoint where you stand (or in the ship, below you); K near it picks it up again. */
+  private toggleWaypoint() {
+    const st = this.ctx.state;
+    const at = this.inShip ? this.shipPos : this.player!.pos;
+    const cur = this.wayHere();
+    if (cur && Math.hypot(this.wd(cur.x - at.x), this.wd(cur.z - at.z)) < 10) {
+      st.waypoint = undefined;
+      audio.play('click');
+      this.ctx.hud.toast('Waypoint cleared', 'info');
+      return;
+    }
+    st.waypoint = { world: this.world!.key, x: at.x, y: this.inShip ? this.world!.surfaceY(Math.floor(at.x), Math.floor(at.z)) + 1 : at.y, z: at.z };
+    audio.play('place');
+    this.ctx.hud.toast(`Waypoint ${cur ? 'moved' : 'set'} · shown on the compass  [K] here again to clear`, 'good');
+  }
+
+  private updateWaypoint() {
+    const w = this.wayHere();
+    if (!w) {
+      this.wayMesh?.removeFromParent();
+      this.wayMesh = null;
+      return;
+    }
+    if (!this.wayMesh) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0x5ae8ff, transparent: true, opacity: 0.45, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+      applyCurvature(mat);
+      this.wayMesh = new THREE.Mesh(new THREE.BoxGeometry(0.4, 60, 0.4), mat);
+      this.scene.add(this.wayMesh);
+    }
+    const ref = this.inShip ? this.shipPos : this.player!.pos;
+    this.wayMesh.position.set(ref.x + this.wd(w.x - ref.x), w.y + 30, ref.z + this.wd(w.z - ref.z));
+  }
+
   private recoverGrave() {
     const st = this.ctx.state;
     const g = st.grave;
@@ -1686,6 +1728,11 @@ export class SurfaceMode implements Mode {
       for (const b of this.bases ?? []) {
         const m = bearingTo(b.x, b.z);
         if (m.dist > 6) marks.push({ glyph: '■', color: '#7dff8a', ...m });
+      }
+      const wp = this.wayHere();
+      if (wp) {
+        const m = bearingTo(wp.x, wp.z);
+        if (m.dist > 4) marks.push({ glyph: '✚', color: '#5ae8ff', ...m });
       }
       if (this.graveHere()) marks.push({ glyph: '●', color: '#ff4f6a', ...bearingTo(st.grave!.x, st.grave!.z) });
       if (this.terrain) {

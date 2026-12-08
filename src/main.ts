@@ -231,6 +231,7 @@ function help() {
       <tr><td>Q</td><td>scanner pulse: mark nearby ore deposits</td></tr>
       <tr><td>R</td><td>recharge suit with Lumite ore or a Shield Cell</td></tr>
       <tr><td>E</td><td>board ship, use terminal or kiosk, inspect a ship for sale</td></tr>
+      <tr><td>K</td><td>drop a waypoint on a planet (shown on the compass); K near it clears it</td></tr>
       <tr><td>Y</td><td>deploy your rover (buy one at the suit outfitter); E to drive, WASD, E to get out</td></tr>
       <tr><td>V</td><td>first / third person camera</td></tr>
       <tr><td>F4</td><td>graphics quality high / low</td></tr>
