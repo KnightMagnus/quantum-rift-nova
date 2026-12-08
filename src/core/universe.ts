@@ -111,7 +111,7 @@ export interface Body {
   rings?: Rings;
 }
 
-export type StationArchetype = 'wheel' | 'spire' | 'cluster' | 'frame' | 'rock' | 'carrier' | 'corvette';
+export type StationArchetype = 'wheel' | 'spire' | 'cluster' | 'frame' | 'rock' | 'carrier' | 'corvette' | 'derelict';
 
 export interface StationInfo {
   index: number;
