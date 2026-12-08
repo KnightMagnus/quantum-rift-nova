@@ -27,7 +27,7 @@ export interface ScanResult {
   position: THREE.Vector3;
 }
 
-type State = 'idle' | 'wander' | 'graze' | 'flee' | 'chase' | 'circle' | 'burrowed' | 'emerge' | 'sleep';
+type State = 'idle' | 'wander' | 'graze' | 'flee' | 'chase' | 'circle' | 'burrowed' | 'emerge' | 'sleep' | 'follow' | 'ridden';
 
 interface Herd {
   id: number;
@@ -60,6 +60,18 @@ interface Creature {
   stun?: number;
   /** seconds left during which it will not chase the player */
   scared?: number;
+  /** fed by the player: follows them around and never attacks */
+  tamed?: boolean;
+}
+
+/** Food a species takes from your hand: rock-eaters want Ferrox, everything else Caps. */
+export function foodFor(sp: Species): number {
+  return sp.diet === 'lithovore' ? B.FERROX : B.SHROOM;
+}
+
+/** Big enough to sit on. */
+export function rideable(sp: Species): boolean {
+  return !sp.flyer && !sp.burrower && sp.height >= 1.4 && sp.length >= 1.8;
 }
 
 const SPAWN_RADIUS = 4; // chunks
@@ -239,7 +251,7 @@ export class FaunaManager {
       for (const h of [c.herd.home, c.target]) this.wrapNear(h);
       const dx = c.pos.x - playerPos.x,
         dz = c.pos.z - playerPos.z;
-      if (dx * dx + dz * dz > DESPAWN_DIST * DESPAWN_DIST) {
+      if (dx * dx + dz * dz > DESPAWN_DIST * DESPAWN_DIST && !c.tamed) {
         this.despawn(c);
         this.creatures.splice(i, 1);
         continue;
@@ -261,6 +273,26 @@ export class FaunaManager {
 
     if (sp.flyer) {
       c.state = 'circle';
+      return;
+    }
+    if (c.tamed) {
+      if (c.state === 'ridden') return; // steered by ride()
+      // trot after the player, settle when close
+      if (pd > 3.5) {
+        c.state = 'follow';
+        c.target.set(this.player.x, c.pos.y, this.player.z);
+      } else if (c.state === 'follow') {
+        c.state = 'idle';
+        c.timer = r.range(1, 3);
+      } else if (c.timer <= 0) {
+        c.state = r.chance(0.5) ? 'graze' : 'idle';
+        c.timer = r.range(1, 4);
+      }
+      // a companion left far behind catches up
+      if (pd > 40) {
+        c.pos.set(this.player.x + 2, this.player.y + 1, this.player.z + 2);
+        c.vy = 0;
+      }
       return;
     }
     if (c.state === 'burrowed') {
@@ -409,6 +441,8 @@ export class FaunaManager {
 
     let speed = 0;
     if (c.state === 'wander') speed = sp.speed * 0.45;
+    else if (c.state === 'follow') speed = sp.speed * (Math.hypot(c.target.x - c.pos.x, c.target.z - c.pos.z) > 10 ? 1.6 : 0.9);
+    else if (c.state === 'ridden') speed = this.rideSpeed;
     else if (c.state === 'flee') speed = sp.speed * 1.5;
     else if (c.state === 'chase') speed = sp.speed * 1.25;
     c.moveNow += (speed - c.moveNow) * Math.min(1, dt * 5);
@@ -436,6 +470,7 @@ export class FaunaManager {
         // wall or water: give up on this target
         c.yaw += Math.PI * (0.5 + c.rng.next());
         if (c.state === 'wander') this.pickWander(c);
+        if (c.state === 'ridden') c.yaw -= Math.PI * (0.5 + c.rng.next()); // riders steer, don't spin
       }
     }
     // gravity + ground snap
@@ -483,6 +518,70 @@ export class FaunaManager {
    * Mining beam on a creature: after ~0.6 s of exposure it panics and runs, and leaves the player alone for a while.
    * Returns true when the beam is on a creature (in front of any block).
    */
+  private companion: Creature | null = null;
+  private rideSpeed = 0;
+
+  /** What the player is looking at, for feeding: name, food it wants, already tamed. */
+  feedTarget(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): { name: string; food: number; tamed: boolean; rideable: boolean } | null {
+    const c = this.pick(origin, dir, maxDist);
+    if (!c || c.sp.flyer) return null;
+    return { name: c.sp.name, food: foodFor(c.sp), tamed: !!c.tamed, rideable: rideable(c.sp) };
+  }
+
+  /** Feed the creature on the ray: it becomes your companion (replacing any earlier one). */
+  feed(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): string | null {
+    const c = this.pick(origin, dir, maxDist);
+    if (!c || c.sp.flyer) return null;
+    if (this.companion && this.companion !== c) {
+      this.companion.tamed = false;
+      this.companion.state = 'idle';
+    }
+    c.tamed = true;
+    c.scared = 0;
+    c.state = 'idle';
+    c.timer = 1;
+    c.vy = 4; // happy hop
+    c.highlight = 1;
+    this.companion = c;
+    return c.sp.name;
+  }
+
+  /** Your companion, if it is big enough to ride and within reach. */
+  mountable(p: THREE.Vector3, reach = 3): boolean {
+    const c = this.companion;
+    return !!c && rideable(c.sp) && Math.hypot(c.pos.x - p.x, c.pos.z - p.z) < reach + c.sp.length * 0.5 && Math.abs(c.pos.y - p.y) < 2.5;
+  }
+
+  /**
+   * Steer the companion while riding: dir is a world-space heading (x, z), 0 length to stand.
+   * Returns the saddle position for the rider, or null when there is no companion.
+   */
+  ride(dirX: number, dirZ: number, sprint: boolean, out: THREE.Vector3): THREE.Vector3 | null {
+    const c = this.companion;
+    if (!c) return null;
+    c.state = 'ridden';
+    const l = Math.hypot(dirX, dirZ);
+    this.rideSpeed = l > 0.01 ? c.sp.speed * (sprint ? 2.4 : 1.4) + 2 : 0;
+    if (l > 0.01) c.target.set(c.pos.x + (dirX / l) * 6, c.pos.y, c.pos.z + (dirZ / l) * 6);
+    return out.set(c.pos.x, c.pos.y + c.sp.height + 0.2, c.pos.z);
+  }
+
+  dismount() {
+    if (this.companion) {
+      this.companion.state = 'idle';
+      this.companion.timer = 2;
+    }
+    this.rideSpeed = 0;
+  }
+
+  get companionPos(): THREE.Vector3 | null {
+    return this.companion?.pos ?? null;
+  }
+
+  get companionName(): string | null {
+    return this.companion?.sp.name ?? null;
+  }
+
   zap(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, dt: number): boolean {
     const c = this.pick(origin, dir, maxDist);
     if (!c) return false;
