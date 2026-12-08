@@ -90,3 +90,20 @@ describe('asteroid ores', () => {
     for (const id of BELT_ORES) expect(GOODS.some((g) => g.id === id)).toBe(true);
   });
 });
+
+describe('delivery job cargo', () => {
+  it('cannot be sold while the job is active', () => {
+    const st = mkState();
+    const item = GOODS.find((g) => g.kind === 'trade')!.id;
+    st.inventory[item] = 5;
+    st.missions = [{ id: 'j', kind: 'deliver', system: 0, giver: 'x', rep: 3, title: 't', count: 3, item, targetStation: 1, reward: 100 }];
+    const cr = st.credits;
+    const r = sell(st, site, item, 1e6);
+    expect(r.qty).toBe(2);
+    expect(st.inventory[item]).toBe(3);
+    expect(sell(st, site, item, 1).ok).toBe(false);
+    st.missions = [];
+    expect(sell(st, site, item, 1).ok).toBe(true);
+    expect(st.credits).toBeGreaterThan(cr);
+  });
+});

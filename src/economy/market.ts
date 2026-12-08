@@ -183,13 +183,21 @@ export function buy(state: GameState, site: MarketSite, id: number, qty: number,
   return { ok: bought > 0, qty: bought, total, reason };
 }
 
-/** Sell up to qty units (limited by what you have). */
+/** Units of a good loaded for accepted delivery jobs. They belong to the client, so they can't be sold. */
+export function jobCargo(state: GameState, id: number): number {
+  let n = 0;
+  for (const m of state.missions ?? []) if (m.kind === 'deliver' && m.item === id) n += m.count;
+  return n;
+}
+
+/** Sell up to qty units (limited by what you have, minus delivery job cargo). */
 export function sell(state: GameState, site: MarketSite, id: number, qty: number): TradeResult {
   const refuse = tradeRefusal(state, site);
   if (refuse) return { ok: false, qty: 0, total: 0, reason: refuse };
   if (!goodById(id)) return { ok: false, qty: 0, total: 0, reason: 'They will not take that.' };
-  const n = Math.min(qty, haveCount(state, id));
-  if (n <= 0) return { ok: false, qty: 0, total: 0, reason: 'You have none.' };
+  const have = haveCount(state, id);
+  const n = Math.min(qty, have - jobCargo(state, id));
+  if (n <= 0) return { ok: false, qty: 0, total: 0, reason: have > 0 ? 'That cargo belongs to a delivery job.' : 'You have none.' };
   const rep = repOf(state, site.faction);
   let s = surplus(state, site, id);
   let total = 0;
