@@ -552,7 +552,7 @@ export class SurfaceMode implements Mode {
     if (this.crystals && this.weather) {
       const severe = isSevere(this.weather.kind, this.weather.intensity) && !this.inShip;
       const fp0 = this.player!.pos;
-      this.crystals.update(dt, state.time, severe, fp0.x, fp0.z, (x, z) => world.surfaceY(x, z), Math.random);
+      this.crystals.update(dt, state.time, severe, fp0.x, fp0.z, (x, z) => this.crystalGround(x, z), Math.random);
       if (severe && !this.wasSevere) ctx.hud.toast('SEVERE WEATHER · storm crystals will grow nearby (✧ on the compass)', 'warn', 5000);
       this.wasSevere = severe;
     }
@@ -1680,6 +1680,8 @@ export class SurfaceMode implements Mode {
     s.energy = 0.6;
     s.shield = 0.5;
     this.ctx.hud.center('');
+    // a patrol that brought you down goes home, so you don't wake into the same crossfire
+    if (this.wardens?.alerted) this.wardens.standDown();
     const p = this.player!;
     p.vel.set(0, 0, 0);
     // stand clear of the hull, not inside it
@@ -1690,6 +1692,16 @@ export class SurfaceMode implements Mode {
     }
     const off = ((this.shipObj?.userData.radius as number | undefined) ?? 2) + 2;
     if (!p.dropTo(this.shipPos.x + off, this.shipPos.z)) p.pos.set(this.shipPos.x + off, this.shipPos.y + 2, this.shipPos.z);
+  }
+
+  /** Open ground for a storm crystal: not on water or up in a tree, where nobody could reach it. -1 for none. */
+  private crystalGround(x: number, z: number): number {
+    const w = this.world!;
+    const y = w.surfaceY(x, z);
+    if (y <= 0) return -1;
+    const b = w.getBlock(x, y, z);
+    if (BLOCKS[b]?.liquid || FLORA_BLOCKS.has(b)) return -1;
+    return y;
   }
 
   // ---------- ship ----------
